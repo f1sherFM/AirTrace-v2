@@ -168,7 +168,7 @@
         <div class="panel rounded-2xl p-5">
             <div class="text-xs uppercase tracking-wider font-semibold text-emerald-300 mb-3 flex items-center gap-1.5">
                 <i data-lucide="check-circle" class="w-4 h-4"></i>
-                <span>Топ чистых городов прямо сейчас</span>
+                <span>Города с наименьшим подтверждённым AQI</span>
             </div>
             <div class="space-y-2.5">
                 {% for item in ranking.cleanest_cities %}
@@ -178,8 +178,9 @@
                         <div class="text-xs opacity-65">{{ item.region or "Россия" }}</div>
                     </div>
                     <div class="flex items-center gap-3">
-                        <span class="text-xs px-2 py-0.5 rounded-full text-emerald-200 bg-emerald-500/20 border border-emerald-400/30">Чисто</span>
-                        <span class="text-xl font-bold text-emerald-400">{{ item.aqi }}</span>
+                        {% set ranking_color = item.aqi_color | upper if item.aqi_color | upper in ["#00E400", "#FFFF00", "#FF7E00", "#FF0000", "#8F3F97", "#7E0023"] else "#FFFFFF" %}
+                        <span class="text-xs px-2 py-0.5 rounded-full text-white/70 bg-white/10">{{ item.aqi_category }}</span>
+                        <span class="text-xl font-bold" style="color: {{ ranking_color }}">{{ item.aqi }}</span>
                     </div>
                 </a>
                 {% endfor %}
@@ -205,7 +206,8 @@
                         {% else %}
                         <span class="text-xs px-2 py-0.5 rounded-full text-white/70 bg-white/10">{{ item.aqi_category }}</span>
                         {% endif %}
-                        <span class="text-xl font-bold" style="color: {{ item.aqi_color }}">{{ item.aqi }}</span>
+                        {% set ranking_color = item.aqi_color | upper if item.aqi_color | upper in ["#00E400", "#FFFF00", "#FF7E00", "#FF0000", "#8F3F97", "#7E0023"] else "#FFFFFF" %}
+                        <span class="text-xl font-bold" style="color: {{ ranking_color }}">{{ item.aqi }}</span>
                     </div>
                 </a>
                 {% endfor %}

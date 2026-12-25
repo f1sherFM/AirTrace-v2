@@ -26,13 +26,17 @@ def _normalize_nmu(nmu_level: Optional[str]) -> str:
 def generate_activity_advisories(
     *,
     aqi_value: int,
+    generated_at: datetime,
     aqi_category: str = "Хорошо",
     nmu_level: Optional[str] = "none",
     pollutants: Optional[dict[str, Any]] = None,
     weather: Optional[dict[str, Any]] = None,
     data_available: bool = True,
 ) -> OverallAdvisory:
-    """Generate structured activity recommendations based on AQI and NMU."""
+    """Generate structured activity recommendations from telemetry and explicit time."""
+    if generated_at.tzinfo is None or generated_at.utcoffset() is None:
+        raise ValueError("generated_at must be timezone aware")
+    generated_at_iso = generated_at.astimezone(timezone.utc).isoformat()
     pollutants = pollutants or {}
     weather = weather or {}
     norm_nmu = _normalize_nmu(nmu_level)
@@ -51,7 +55,7 @@ def generate_activity_advisories(
             aqi_category=aqi_category,
             nmu_level=norm_nmu,
             summary=message,
-            generated_at=datetime.now(timezone.utc).isoformat(),
+            generated_at=generated_at_iso,
             activities=[
                 ActivityAdvice(
                     category=category, title=title, status=ActivityStatus.UNAVAILABLE,
@@ -315,6 +319,6 @@ def generate_activity_advisories(
         aqi_category=aqi_category,
         nmu_level=norm_nmu,
         summary=summary,
-        generated_at=datetime.now(timezone.utc).isoformat(),
+        generated_at=generated_at_iso,
         activities=[sports, vent, masks, purifier, sensitive],
     )

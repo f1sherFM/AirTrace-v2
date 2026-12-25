@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from core.settings import get_cities_mapping
-from domain.cardio import CardioAnalysisReport, analyze_city_cardio
+from domain.cardio import CardioAnalysisReport, OPEN_METEO_WEATHER_CODES, analyze_city_cardio
 from infrastructure.integrations.open_meteo_weather import open_meteo_weather_service
 from application.queries.data_quality import as_utc, finite_number, is_verified_air_quality
 from application.queries.readonly import query_current_air_quality, query_forecast_air_quality
@@ -29,7 +29,7 @@ def _valid_weather(data: Any, *, current: bool) -> bool:
         return False
     if any(data[field] < 0 for field in fields if field in ("precipitation", "wind_speed", "wind_gusts", "weather_code")):
         return False
-    return int(data["weather_code"]) == data["weather_code"] and data["weather_code"] <= 99
+    return int(data["weather_code"]) == data["weather_code"] and data["weather_code"] in OPEN_METEO_WEATHER_CODES
 
 
 async def get_city_cardio_analysis(city_key: str) -> CardioAnalysisReport:

@@ -115,7 +115,7 @@ docker compose -f docker-compose.prod.yml down -v
 
 ## Notes
 
-- The current compose profile does not yet include a reverse proxy. For public internet exposure, put Nginx or Caddy in front of `api` and `web`.
+- The current compose profile does not yet include a reverse proxy. For public internet exposure, put Nginx or Caddy in front of `api` and `web`. Configure proxy/CDN access logs to omit query strings and request bodies; the in-app Uvicorn filter cannot protect upstream logs. See [access-log privacy](production_compose_profile.md#access-log-privacy).
 - In production compose, `api` and `web` are bound to `127.0.0.1`, so they stay reachable for the local reverse proxy but are not exposed directly on the VPS public interface.
 - Do not commit `.env.production`.
 - First deploy should be verified with manual health checks before DNS cutover.

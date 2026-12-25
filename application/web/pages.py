@@ -179,19 +179,33 @@ def _forecast_timestamp(payload: dict[str, Any]) -> Optional[datetime]:
     return as_utc(payload.get("timestamp"), naive_timezone=MOSCOW_TZ)
 
 
-def _in_forecast_window(payload: dict[str, Any]) -> bool:
-    timestamp = _forecast_timestamp(payload)
-    now = datetime.now(timezone.utc)
-    return timestamp is not None and now.replace(minute=0, second=0, microsecond=0) <= timestamp <= now + timedelta(hours=48)
+def _forecast_bounds(now: datetime, hours: int) -> tuple[datetime, datetime, int]:
+    """Legacy v2 starts at Moscow midnight; request enough to reach the chosen horizon."""
+    start = now.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    legacy_hours = min(168, start.astimezone(MOSCOW_TZ).hour + hours)
+    return start, start + timedelta(hours=hours), legacy_hours
 
 
-def normalize_forecast_payload(items: list[dict[str, Any]], *, lat: float, lon: float) -> list[dict[str, Any]]:
-    normalized: list[dict[str, Any]] = []
+def normalize_forecast_payload(
+    items: list[dict[str, Any]], *, lat: float, lon: float, start: datetime, end: datetime
+) -> list[dict[str, Any]]:
+    """Select unique timestamps inside the requested hours before presenting results."""
+    normalized: dict[datetime, dict[str, Any]] = {}
     for item in items or []:
+        if not isinstance(item, dict):
+            continue
+        timestamp = _forecast_timestamp(item)
+        if timestamp is None or not start <= timestamp < end:
+            continue
+        # A duplicate invalid value must never replace a verified measurement.
+        verified = is_verified_air_quality(item, forecast=True)
+        if timestamp in normalized and (normalized[timestamp]["verified"] or not verified):
+            continue
         value = normalize_current_payload(item, lat=lat, lon=lon)
-        value["verified"] = is_verified_air_quality(item, forecast=True) and _in_forecast_window(item)
-        normalized.append(value)
-    return normalized
+        value["timestamp"] = timestamp.isoformat()
+        value["verified"] = verified
+        normalized[timestamp] = value
+    return [normalized[ts] for ts in sorted(normalized)[:int((end - start).total_seconds() // 3600)]]
 
 
 def normalize_history_payload(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -307,9 +321,11 @@ async def build_city_page_context(
 ) -> dict[str, Any]:
     lat = float(city["lat"])
     lon = float(city["lon"])
+    now = datetime.now(timezone.utc)
+    forecast_start, forecast_end, legacy_hours = _forecast_bounds(now, forecast_hours)
     current_raw, forecast_raw, history_raw, trends_raw, health_context = await asyncio.gather(
         service.get_current_data(lat, lon),
-        service.get_forecast_data(lat, lon, hours=forecast_hours),
+        service.get_forecast_data(lat, lon, hours=legacy_hours),
         service.get_history_data(
             city_key="" if is_custom else city_key,
             lat=lat,
@@ -328,7 +344,7 @@ async def build_city_page_context(
     )
     current_verified = is_verified_air_quality(current_raw)
     current = normalize_current_payload(current_raw, lat=lat, lon=lon)
-    forecast = normalize_forecast_payload(forecast_raw[:forecast_hours], lat=lat, lon=lon)
+    forecast = normalize_forecast_payload(forecast_raw, lat=lat, lon=lon, start=forecast_start, end=forecast_end)
     forecast_groups = group_forecast_by_day(forecast)
     history_items = normalize_history_payload((history_raw or {}).get("items", [])[:12])
     explainability = build_explainability(current)
@@ -357,6 +373,7 @@ async def build_city_page_context(
         pollutants=current.get("pollutants"),
         weather=current.get("weather"),
         data_available=current_verified,
+        generated_at=now,
     )
     cardio_report = None
     if current_verified and not is_custom and city_key:
@@ -388,6 +405,7 @@ async def build_city_page_context(
             for hour in forecast if hour["verified"]
         ],
         "selected_forecast_hours": forecast_hours,
+        "verified_forecast_count": sum(hour["verified"] for hour in forecast),
         "history": history_items,
         "trends": trends_raw,
         "trend_summary": (trends_raw or {}).get("summary"),
@@ -486,12 +504,14 @@ async def build_compare_page_context(
     health_context = await _health_context(service)
     cards: list[dict[str, Any]] = []
     series_colors = ["#2dd4bf", "#fbbf24", "#a78bfa", "#38bdf8"]
+    now = datetime.now(timezone.utc)
+    forecast_start, forecast_end, legacy_hours = _forecast_bounds(now, 24)
 
     for idx, key in enumerate(selected):
         city = cities[key]
         current_raw, forecast_raw, trends_raw = await asyncio.gather(
             service.get_current_data(city["lat"], city["lon"]),
-            service.get_forecast_data(city["lat"], city["lon"], hours=24),
+            service.get_forecast_data(city["lat"], city["lon"], hours=legacy_hours),
             service.get_trends_data(city_key=key, range_preset="7d"),
             return_exceptions=True,
         )
@@ -515,25 +535,21 @@ async def build_compare_page_context(
                 nmu_level=current.get("nmu_risk") or "none",
                 pollutants=current.get("pollutants") if isinstance(current.get("pollutants"), dict) else {},
                 weather=current.get("weather") if isinstance(current.get("weather"), dict) else {},
+                generated_at=now,
             )
         else:
             advisories = None
 
-        forecast_points = []
-        if isinstance(forecast_raw, list):
-            for item in forecast_raw:
-                if isinstance(item, dict) and is_verified_air_quality(item, forecast=True):
-                    timestamp = _forecast_timestamp(item)
-                    if timestamp is None or not _in_forecast_window(item):
-                        continue
-                    aqi_info = item["aqi"]
-                    aqi_val = aqi_info["value"] if isinstance(aqi_info, dict) else aqi_info
-                    forecast_points.append({
-                        "timestamp": timestamp.isoformat(),
-                        "time": timestamp.astimezone(MOSCOW_TZ).strftime("%d.%m %H:%M"),
-                        "aqi": int(aqi_val),
-                    })
-            forecast_points.sort(key=lambda point: point["timestamp"])
+        forecast_points = [
+            {
+                "timestamp": item["timestamp"],
+                "time": _forecast_timestamp(item).astimezone(MOSCOW_TZ).strftime("%d.%m %H:%M"),
+                "aqi": int(item["aqi"]["value"]),
+            }
+            for item in normalize_forecast_payload(
+                forecast_raw, lat=city["lat"], lon=city["lon"], start=forecast_start, end=forecast_end
+            ) if item["verified"]
+        ]
 
         cards.append(
             {

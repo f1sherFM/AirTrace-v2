@@ -17,6 +17,21 @@ from .models import (
 )
 
 
+# Open-Meteo's documented WMO interpretation code table:
+# https://open-meteo.com/en/docs (includes 97 for heavy thunderstorm).
+OPEN_METEO_WEATHER_CODES = frozenset({
+    0, 1, 2, 3, 45, 48, 51, 53, 55, 56, 57, 61, 63, 65, 66, 67,
+    71, 73, 75, 77, 80, 81, 82, 85, 86, 95, 96, 97, 99,
+})
+THUNDERSTORM_CODES = frozenset({95, 96, 97, 99})
+CAUTION_WEATHER_CODES = frozenset({45, 48, 55, 65, 75, 82, 86})
+
+
+def _validate_weather_code(weather_code: int) -> None:
+    if isinstance(weather_code, bool) or weather_code not in OPEN_METEO_WEATHER_CODES:
+        raise ValueError("Unsupported Open-Meteo weather code")
+
+
 def determine_thermal_zone(temp: float) -> ThermalZone:
     """Classify ambient temperature into a thermal zone with Siberian calibration."""
     if temp <= -24.0:
@@ -52,6 +67,12 @@ def determine_surface_condition(
     Determine running surface condition and precipitation type from WMO code and telemetry.
     Returns: (SurfaceCondition, PrecipitationType, human_label)
     """
+    _validate_weather_code(weather_code)
+
+    # Thunderstorm takes precedence over temperature/precipitation heuristics.
+    if weather_code in THUNDERSTORM_CODES:
+        return SurfaceCondition.WET, PrecipitationType.THUNDERSTORM, "Гроза (покрытие требует проверки)"
+
     # Freezing rain / Glaze (WMO codes 56, 57, 66, 67)
     if weather_code in (56, 57, 66, 67):
         return SurfaceCondition.ICE, PrecipitationType.FREEZING_RAIN, "Гололедица / ледяной дождь (требует проверки)"
@@ -64,13 +85,16 @@ def determine_surface_condition(
             return SurfaceCondition.SLUSH, PrecipitationType.SNOW, "Снежная слякоть / каша (требует проверки)"
         return SurfaceCondition.COMPACT_SNOW, PrecipitationType.SNOW, "Укатанный снег / зимнее покрытие (требует проверки)"
 
-    # Rain codes (61, 63, 65, 80, 81, 82, 95, 96, 99)
-    if weather_code in (65, 82, 95, 96, 99) or precip_mm >= 5.0:
+    # Rain codes (61, 63, 65, 80, 81, 82)
+    if weather_code in (65, 82) or precip_mm >= 5.0:
         return SurfaceCondition.WET, PrecipitationType.HEAVY_RAIN, "Сильный ливень / глубокие лужи (требует проверки)"
     if weather_code in (61, 63, 80, 81) or precip_mm >= 1.5:
         return SurfaceCondition.WET, PrecipitationType.RAIN, "Умеренный дождь / мокрое покрытие (требует проверки)"
     if weather_code in (51, 53, 55) or (0.1 <= precip_mm < 1.5):
         return SurfaceCondition.DAMP, PrecipitationType.DRIZZLE, "Мелкая морось / влажное покрытие (требует проверки)"
+
+    if weather_code in (45, 48):
+        return SurfaceCondition.DAMP, PrecipitationType.NONE, "Туман (ограниченная видимость; покрытие требует проверки)"
 
     # Conditions without active precipitation:
     # In Russian/Siberian reality, if temp <= 0°C, claiming "сухой чистый асфальт" is impossible:
@@ -192,9 +216,16 @@ def calculate_run_score(
         overall_score = min(overall_score, 25)
     if thermal_zone == ThermalZone.EXTREME_FREEZE:
         overall_score = min(overall_score, 35)
-    if nmu_active or aqi > 150 or weather_code in (95, 96, 99):
+    if weather_code in THUNDERSTORM_CODES:
+        weather_score = min(weather_score, 35)
+    elif weather_code in CAUTION_WEATHER_CODES:
+        weather_score = min(weather_score, 59)
+    if nmu_active or aqi > 150 or weather_code in THUNDERSTORM_CODES:
         overall_score = min(overall_score, 35)
-    elif aqi > 100 or air_score <= 40 or wind_kmh > 35 or thermal_zone == ThermalZone.HEAT:
+    elif (
+        aqi > 100 or air_score <= 40 or wind_kmh > 35
+        or thermal_zone == ThermalZone.HEAT or weather_code in CAUTION_WEATHER_CODES
+    ):
         overall_score = min(overall_score, 59)
     elif aqi > 75:
         overall_score = min(overall_score, 69)
@@ -223,8 +254,24 @@ def generate_activity_recommendations(
     apparent_temp: float,
     aqi: int,
     nmu_active: bool,
+    weather_code: Optional[int] = None,
 ) -> Dict[str, CardioRecommendation]:
     """Generate specific advice for Walking, Jogging, and Tempo Run."""
+    if weather_code is not None:
+        _validate_weather_code(weather_code)
+    if weather_code in THUNDERSTORM_CODES:
+        return {
+            activity.value: CardioRecommendation(
+                activity=activity,
+                status="danger",
+                status_label="Не рекомендуется",
+                badge_color="#ef4444",
+                headline="Гроза: отложите занятие на улице",
+                description="Следите за местными предупреждениями; отложите необязательную активность на открытом воздухе.",
+                max_duration_minutes=0,
+            )
+            for activity in ActivityLevel
+        }
     recommendations: Dict[str, CardioRecommendation] = {}
     risk_temp = _thermal_risk_temperature(temp, apparent_temp)
     thermal_zone = determine_thermal_zone(risk_temp)
@@ -449,6 +496,7 @@ def analyze_city_cardio(
     temp = float(weather_data["temperature"])
     apparent_temp = float(weather_data.get("apparent_temperature", temp))
     precip_mm = float(weather_data["precipitation"])
+    _validate_weather_code(weather_data["weather_code"])
     weather_code = int(weather_data["weather_code"])
     wind_kmh = float(weather_data["wind_speed"])
     wind_gusts = float(weather_data.get("wind_gusts", wind_kmh * 1.3))
@@ -497,7 +545,9 @@ def analyze_city_cardio(
         air_summary = f"Внимание: повышенная концентрация смога (AQI {current_aqi}). Интенсивное дыхание на улице нежелательно."
 
     # Weather summary
-    if thermal_zone in (ThermalZone.MILD_WINTER, ThermalZone.DEEP_FREEZE):
+    if weather_code in THUNDERSTORM_CODES:
+        weath_summary = f"Гроза: {temp:.0f}°C (ощущается как {apparent_temp:.0f}°C). Отложите занятие на улице."
+    elif thermal_zone in (ThermalZone.MILD_WINTER, ThermalZone.DEEP_FREEZE):
         weath_summary = f"Зимняя погода: {temp:.0f}°C (ощущается как {apparent_temp:.0f}°C). Покрытие: {surface_label}."
     elif thermal_zone == ThermalZone.EXTREME_FREEZE:
         weath_summary = f"Суровый сибирский мороз: {temp:.0f}°C (ощущается как {apparent_temp:.0f}°C). Учитывайте риск переохлаждения."
@@ -526,6 +576,7 @@ def analyze_city_cardio(
         apparent_temp=apparent_temp,
         aqi=current_aqi,
         nmu_active=nmu_active,
+        weather_code=weather_code,
     )
 
     # Process hourly timeline (up to 24h)
@@ -549,6 +600,7 @@ def analyze_city_cardio(
             h_temp = float(item["temperature"])
             h_app_temp = float(item["apparent_temperature"])
             h_precip = float(item["precipitation"])
+            _validate_weather_code(item["weather_code"])
             h_wcode = int(item["weather_code"])
             h_wind = float(item["wind_speed"])
             h_surface, _, _ = determine_surface_condition(h_wcode, h_temp, h_precip)

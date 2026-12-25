@@ -10,6 +10,7 @@ from .models import (
     ThermalZone,
 )
 from .calculator import (
+    OPEN_METEO_WEATHER_CODES,
     analyze_city_cardio,
     calculate_run_score,
     determine_surface_condition,
@@ -18,6 +19,7 @@ from .calculator import (
 )
 
 __all__ = [
+    "OPEN_METEO_WEATHER_CODES",
     "ActivityLevel",
     "ThermalZone",
     "SurfaceCondition",

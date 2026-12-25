@@ -6,6 +6,7 @@ import importlib
 import logging
 import os
 from typing import Any
+from urllib.parse import unquote
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,7 @@ _AI_CONSULT_PATH = "/v3/ai/consult"
 def _contains_ai_route(value: Any) -> bool:
     """Detect consultation references without retaining a user-provided query."""
     if isinstance(value, str):
-        return _AI_CONSULT_PATH in value.lower()
+        return _AI_CONSULT_PATH in unquote(value).lower()
     if isinstance(value, dict):
         return any(_contains_ai_route(item) for item in value.values())
     if isinstance(value, (tuple, list)):
@@ -125,7 +126,12 @@ def sanitize_sentry_event(event: dict[str, Any], hint: dict[str, Any] | None = N
 
     request = dict(sanitized.get("request") or {})
     if request:
-        request["url"] = _sanitize_value("url", request.get("url"))
+        url = request.get("url")
+        # Sentry may store a full request URL in addition to query_string.
+        # Keep the route only, including for non-AI requests with coordinates.
+        if isinstance(url, str):
+            url = url.partition("?")[0].partition("#")[0]
+        request["url"] = _sanitize_value("url", url)
         request["headers"] = _sanitize_value("headers", request.get("headers"))
         request["data"] = _sanitize_value("data", request.get("data"))
         request["cookies"] = _sanitize_value("cookies", request.get("cookies"))

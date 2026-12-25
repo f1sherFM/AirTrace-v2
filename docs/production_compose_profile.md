@@ -31,6 +31,12 @@ Leave `GROQ_API_KEY` blank for the deterministic local advisor. If you choose to
 
 `AI_DAILY_RATE_LIMIT` currently limits provider attempts in a single API process, not a distributed or persistent quota. The supplied profile uses one API worker; use a shared quota implementation before scaling to multiple API workers/replicas. Restarting that process resets its in-memory quota. Keep free-text questions free of personal and medical details when using an external provider.
 
+### Access-log privacy
+
+Both API and web app bootstraps remove query strings from Uvicorn access records (including direct CLI, reload, Docker/Compose and local launchers). Access logs retain client, method, path, HTTP version and status, but not private questions or coordinates. Do not send free-text questions in URLs even when the API rejects them, or enable request-body/ASGI trace logging in production.
+
+Reverse proxies, CDNs, gateways and external access-log collectors run outside this repository's control. Configure them to omit query strings and request bodies before exposing the service publicly. For example, an Nginx `http`-level log format can use `$request_method $uri $server_protocol` instead of `$request` or `$request_uri`, and omit the referrer; then select that format via `access_log` in the relevant server blocks. Verify your actual proxy logs with a synthetic query before deployment.
+
 Pull request reviews are performed by the [CodeRabbit GitHub App](https://docs.coderabbit.ai/platforms/github-com) with `.coderabbit.yaml`. The retired/unavailable `coderabbitai/ai-pr-reviewer@latest` action is not needed. Before merging, verify the actual CodeRabbit review on the final PR commit alongside GitHub CI.
 
 ## Start with DB profile

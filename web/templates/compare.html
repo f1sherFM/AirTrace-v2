@@ -117,7 +117,7 @@
                 {% for card in compare_cards %}
                 <div class="flex items-center gap-1.5 text-xs font-medium">
                     <span class="w-3 h-1 rounded-full" style="background-color: {{ card.series_color }};"></span>
-                    <span>{{ card.city.name }}</span>
+                    <span>{{ card.city.name }}{% if card.forecast_points|length < 24 %} ({{ card.forecast_points|length }}/24 ч){% endif %}</span>
                 </div>
                 {% endfor %}
             </div>

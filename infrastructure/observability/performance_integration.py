@@ -633,7 +633,7 @@ class PerformanceIntegrationManager:
                 if not loop.is_closed():
                     await asyncio.gather(*self.background_tasks, return_exceptions=True)
             except RuntimeError:
-                pass
+                logger.debug("Unable to await cancelled background tasks during cleanup", exc_info=True)
         
         # Cleanup components
         if self.resource_manager:
@@ -670,7 +670,7 @@ class PerformanceIntegrationManager:
                 if not loop.is_closed():
                     await asyncio.gather(*self.background_tasks, return_exceptions=True)
             except RuntimeError:
-                pass
+                logger.debug("Unable to await cancelled background tasks during cleanup", exc_info=True)
         
         # Shutdown components in reverse order
         try:

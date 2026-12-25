@@ -115,6 +115,7 @@ async def get_activity_advice_v3(
         pollutants=pollutants_dict,
         weather=weather_dict,
         data_available=is_verified_air_quality(air_data),
+        generated_at=datetime.now(timezone.utc),
     )
 
 
@@ -148,6 +149,7 @@ class AIConsultResponse(BaseModel):
     generated_at: str
 
 
+@ai_router.post("/ai/consult/", response_model=AIConsultResponse, responses=V3_ERROR_RESPONSES, include_in_schema=False)
 @ai_router.post("/ai/consult", response_model=AIConsultResponse, responses=V3_ERROR_RESPONSES)
 async def consult_ai_v3(payload: AIConsultRequest, response: Response):
     """Интеллектуальная консультация по качеству воздуха и тренировкам на улице (AirTrace AI)."""
@@ -163,6 +165,7 @@ async def consult_ai_v3(payload: AIConsultRequest, response: Response):
         raise HTTPException(status_code=404, detail="Город не найден в каталоге", headers={"Cache-Control": "no-store"})
 
 
+@ai_router.get("/ai/consult/", response_model=AIConsultResponse, responses=V3_ERROR_RESPONSES, include_in_schema=False)
 @ai_router.get("/ai/consult", response_model=AIConsultResponse, responses=V3_ERROR_RESPONSES)
 async def consult_ai_get_v3(
     response: Response,
@@ -200,6 +203,7 @@ async def get_current_air_quality_v3(
         pollutants=base_data.pollutants.model_dump() if base_data.pollutants else {},
         weather=base_data.weather.model_dump() if base_data.weather else {},
         data_available=is_verified_air_quality(base_data),
+        generated_at=datetime.now(timezone.utc),
     )
 
     data_dict = base_data.model_dump()
@@ -230,7 +234,7 @@ async def get_forecast_air_quality_v3(
         if not is_verified_air_quality(item, forecast=True):
             continue
         instant = as_utc(item.timestamp, naive_timezone=MOSCOW_TZ)
-        if instant is not None and start <= instant < end:
+        if instant is not None and start <= instant < end and not (instant.minute or instant.second or instant.microsecond):
             by_time[instant] = item.model_copy(update={"timestamp": instant})
     items = [by_time[instant] for instant in sorted(by_time)]
 
@@ -252,6 +256,8 @@ async def get_forecast_air_quality_v3(
 
     summary = ForecastSummary(
         hours=len(items),
+        requested_hours=hours,
+        complete=len(items) == hours,
         peak_aqi=peak_item.aqi.value,
         peak_hour=peak_item.timestamp.isoformat() if hasattr(peak_item.timestamp, "isoformat") else str(peak_item.timestamp),
         peak_category=peak_item.aqi.category,

@@ -41,6 +41,7 @@ class PrecipitationType(str, Enum):
     DRIZZLE = "drizzle"
     RAIN = "rain"
     HEAVY_RAIN = "heavy_rain"
+    THUNDERSTORM = "thunderstorm"
     FREEZING_RAIN = "freezing_rain"
     SNOW = "snow"
     BLIZZARD = "blizzard"

@@ -317,7 +317,10 @@
     function renderForecastChart() {
         const container = document.getElementById('forecast-chart-container');
         if (!container) return;
-        const data = (Array.isArray(window.FORECAST_DATA) ? window.FORECAST_DATA : []).filter(d => d && validAqi(d.aqi));
+        const data = (Array.isArray(window.FORECAST_DATA) ? window.FORECAST_DATA : [])
+            .filter(d => d && validAqi(d.aqi) && Number.isFinite(Date.parse(d.timestamp)))
+            .map(d => ({ ...d, epoch: Date.parse(d.timestamp) }))
+            .sort((a, b) => a.epoch - b.epoch);
         if (!data.length) {
             container.textContent = 'Проверенный прогноз недоступен';
             return;
@@ -335,8 +338,11 @@
         const aqiValues = data.map(d => d.aqi || 0);
         const maxVal = Math.max(160, Math.ceil(Math.max(...aqiValues) / 50) * 50);
 
-        function getX(idx) {
-            return padLeft + (idx / Math.max(data.length - 1, 1)) * chartW;
+        const firstEpoch = data[0].epoch;
+        const lastEpoch = data[data.length - 1].epoch;
+        const span = Math.max(lastEpoch - firstEpoch, 3600000);
+        function getX(epoch) {
+            return padLeft + ((epoch - firstEpoch) / span) * chartW;
         }
 
         function getY(val) {
@@ -351,21 +357,25 @@
             return '#8B5CF6';
         }
 
-        // Generate points for the smooth line
-        let points = [];
-        data.forEach((d, idx) => {
-            points.push({ x: getX(idx), y: getY(d.aqi), aqi: d.aqi, time: d.time, pm25: d.pm25, cat: d.category });
+        // A missing/unverified hour creates a real gap, not an interpolated curve.
+        const points = data.map(d => ({
+            x: getX(d.epoch), y: getY(d.aqi), aqi: d.aqi,
+            time: d.time, epoch: d.epoch, pm25: d.pm25, cat: d.category
+        }));
+        const segments = [];
+        points.forEach(point => {
+            const previous = segments.at(-1)?.at(-1);
+            if (!previous || point.epoch - previous.epoch !== 3600000) {
+                segments.push([point]);
+            } else {
+                segments.at(-1).push(point);
+            }
         });
-
-        let pathD = `M ${points[0].x} ${points[0].y}`;
-        for (let i = 1; i < points.length; i++) {
-            const prev = points[i - 1];
-            const curr = points[i];
-            const midX = (prev.x + curr.x) / 2;
-            pathD += ` C ${midX} ${prev.y}, ${midX} ${curr.y}, ${curr.x} ${curr.y}`;
-        }
-
-        let areaD = `${pathD} L ${points[points.length - 1].x} ${height - padBottom} L ${points[0].x} ${height - padBottom} Z`;
+        const segmentPath = segment => segment.map((point, index) =>
+            `${index ? 'L' : 'M'} ${point.x} ${point.y}`).join(' ');
+        const pathD = segments.map(segmentPath).join(' ');
+        const areaD = segments.filter(segment => segment.length > 1).map(segment =>
+            `${segmentPath(segment)} L ${segment.at(-1).x} ${height - padBottom} L ${segment[0].x} ${height - padBottom} Z`).join(' ');
 
         // Safety Threshold Lines
         const thresholds = [
@@ -440,7 +450,7 @@
                 }
             });
 
-            if (closest && minDist < (chartW / Math.max(data.length - 1, 1)) * 1.5) {
+            if (closest && minDist < Math.max(12, (chartW / span) * 1800000)) {
                 hoverLine.setAttribute('x1', closest.x);
                 hoverLine.setAttribute('x2', closest.x);
                 hoverLine.style.display = 'block';
@@ -489,12 +499,12 @@
         const chartW = width - padLeft - padRight;
         const chartH = height - padTop - padBottom;
 
-        const maxAqi = Math.max(100, Math.ceil(Math.max(...data.map(d => d.aqi_max || d.aqi || 50)) / 25) * 25);
+        const maxAqi = Math.max(100, Math.ceil(Math.max(...data.map(d => d.aqi_max ?? d.aqi ?? 50)) / 25) * 25);
 
         function getX(idx) { return padLeft + (idx / (data.length - 1)) * chartW; }
         function getY(val) { return padTop + (1 - (val / maxAqi)) * chartH; }
 
-        let avgPoints = data.map((d, i) => ({ x: getX(i), y: getY(d.aqi_avg || d.aqi), val: d.aqi_avg || d.aqi, label: d.label }));
+        let avgPoints = data.map((d, i) => ({ x: getX(i), y: getY(d.aqi_avg ?? d.aqi), val: d.aqi_avg ?? d.aqi, label: d.label }));
         let pathD = `M ${avgPoints[0].x} ${avgPoints[0].y}`;
         for (let i = 1; i < avgPoints.length; i++) {
             const prev = avgPoints[i - 1];
@@ -506,11 +516,11 @@
         let bars = '';
         data.forEach((d, i) => {
             const x = getX(i);
-            const yMin = getY(d.aqi_min || d.aqi);
-            const yMax = getY(d.aqi_max || d.aqi);
+            const yMin = getY(d.aqi_min ?? d.aqi);
+            const yMax = getY(d.aqi_max ?? d.aqi);
             bars += `
                 <line x1="${x}" y1="${yMin}" x2="${x}" y2="${yMax}" stroke="rgba(56, 189, 248, 0.4)" stroke-width="4" stroke-linecap="round" />
-                <circle cx="${x}" cy="${getY(d.aqi_avg || d.aqi)}" r="4.5" fill="#38BDF8" />
+                <circle cx="${x}" cy="${getY(d.aqi_avg ?? d.aqi)}" r="4.5" fill="#38BDF8" />
                 <text x="${x}" y="${height - 12}" fill="rgba(255,255,255,0.6)" font-size="10" text-anchor="middle">${escapeHtml(d.label)}</text>
             `;
         });
@@ -1136,17 +1146,23 @@
         if (installBtn) {
             installBtn.addEventListener('click', async () => {
                 if (!deferredInstallPrompt) return;
-                deferredInstallPrompt.prompt();
-                const choice = await deferredInstallPrompt.userChoice;
-                if (choice.outcome === 'accepted') {
-                    installBtn.classList.add('hidden');
-                    showToast('Приложение AirTrace установлено!');
-                }
+                const prompt = deferredInstallPrompt;
                 deferredInstallPrompt = null;
+                installBtn.classList.add('hidden');
+                try {
+                    await prompt.prompt();
+                    const choice = await prompt.userChoice;
+                    if (choice.outcome === 'accepted') {
+                        showToast('Приложение AirTrace установлено!');
+                    }
+                } catch (error) {
+                    console.warn('PWA install prompt unavailable', error);
+                }
             });
         }
 
         window.addEventListener('appinstalled', () => {
+            deferredInstallPrompt = null;
             if (installBtn) installBtn.classList.add('hidden');
             showToast('AirTrace готов к работе на вашем устройстве!');
         });

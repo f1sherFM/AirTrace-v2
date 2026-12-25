@@ -38,8 +38,10 @@ if str(ROOT_DIR) not in sys.path:
 from core.env import load_repo_env  # noqa: E402
 
 load_repo_env(root_dir=ROOT_DIR)
+from core.access_logging import configure_access_log_privacy  # noqa: E402
 from core.sentry import init_sentry  # noqa: E402
 
+configure_access_log_privacy()
 init_sentry(app_role="web")
 
 from application.web import (  # noqa: E402
@@ -66,6 +68,7 @@ from application.web import (  # noqa: E402
 )
 from api.v3 import router_without_ai as v3_router  # noqa: E402
 from api.v3.routes import AIConsultRequest, AIConsultResponse  # noqa: E402
+from core.privacy import is_ai_consult_path  # noqa: E402
 from core.settings import get_cities_mapping  # noqa: E402
 
 
@@ -100,6 +103,10 @@ app.include_router(v3_router)
 
 @app.middleware("http")
 async def add_charset_to_html(request: Request, call_next):
+    is_consult = is_ai_consult_path(request.url.path)
+    if is_consult and request.url.path not in {"/v3/ai/consult", "/v3/ai/consult/"}:
+        # Do not let Starlette redirect a URL containing private question text.
+        return JSONResponse(status_code=400, content={"detail": "Некорректный путь консультации"}, headers={"Cache-Control": "no-store"})
     response = await call_next(request)
     content_type = response.headers.get("content-type", "")
     if "text/html" in content_type:
@@ -107,14 +114,14 @@ async def add_charset_to_html(request: Request, call_next):
             response.headers["content-type"] = "text/html; charset=utf-8"
         # Risk verdicts and private alert settings must never be replayed as current.
         response.headers["Cache-Control"] = "no-store"
-    if request.url.path.startswith(("/v3/ai/", "/api/alerts/")):
+    if is_consult or request.url.path.startswith("/api/alerts/"):
         response.headers["Cache-Control"] = "no-store"
     return response
 
 
 @app.exception_handler(RequestValidationError)
 async def validation_error_handler(request: Request, exc: RequestValidationError):
-    if request.url.path == "/v3/ai/consult":
+    if is_ai_consult_path(request.url.path):
         # Pydantic's default error details contain the raw question input.
         return JSONResponse(status_code=422, content={"detail": "Некорректный запрос консультации"}, headers={"Cache-Control": "no-store"})
     return await request_validation_exception_handler(request, exc)
@@ -128,11 +135,13 @@ async def _proxy_ai_consultation(payload: AIConsultRequest) -> AIConsultResponse
         raise HTTPException(status_code=503, detail="Сервис консультаций недоступен") from None
 
 
+@app.post("/v3/ai/consult/", response_model=AIConsultResponse, include_in_schema=False)
 @app.post("/v3/ai/consult", response_model=AIConsultResponse)
 async def consult_ai_proxy(payload: AIConsultRequest):
     return await _proxy_ai_consultation(payload)
 
 
+@app.get("/v3/ai/consult/", response_model=AIConsultResponse, include_in_schema=False)
 @app.get("/v3/ai/consult", response_model=AIConsultResponse)
 async def consult_ai_proxy_get(
     city: str = Query("moscow", max_length=100),

@@ -19,6 +19,8 @@ class AirQualityDataV3(AirQualityData):
 
 class ForecastSummary(BaseModel):
     hours: int
+    requested_hours: int
+    complete: bool
     peak_aqi: int
     peak_hour: str
     peak_category: str

@@ -238,15 +238,19 @@ class PerformanceConfig:
     connection_pooling_enabled: bool = field(default_factory=lambda: os.getenv("PERFORMANCE_CONNECTION_POOLING_ENABLED", "true").lower() == "true")
     monitoring_enabled: bool = field(default_factory=lambda: os.getenv("PERFORMANCE_MONITORING_ENABLED", "false").lower() == "true")
     request_optimization_enabled: bool = field(default_factory=lambda: os.getenv("PERFORMANCE_REQUEST_OPTIMIZATION_ENABLED", "true").lower() == "true")
-    rate_limit_trust_forwarded_headers: bool = field(
-        default_factory=lambda: os.getenv("PERFORMANCE_RATE_LIMIT_TRUST_FORWARDED_HEADERS", "false").lower() == "true"
+    rate_limit_trust_forwarded_headers: Optional[bool] = field(
+        default_factory=lambda: (
+            os.environ["PERFORMANCE_RATE_LIMIT_TRUST_FORWARDED_HEADERS"].lower() == "true"
+            if "PERFORMANCE_RATE_LIMIT_TRUST_FORWARDED_HEADERS" in os.environ
+            else False if "PERFORMANCE_RATE_LIMIT_TRUSTED_PROXY_IPS" in os.environ else None
+        )
     )
-    rate_limit_trusted_proxy_ips: List[str] = field(
+    rate_limit_trusted_proxy_ips: Optional[List[str]] = field(
         default_factory=lambda: [
             item.strip()
-            for item in os.getenv("PERFORMANCE_RATE_LIMIT_TRUSTED_PROXY_IPS", "").split(",")
+            for item in os.environ["PERFORMANCE_RATE_LIMIT_TRUSTED_PROXY_IPS"].split(",")
             if item.strip()
-        ]
+        ] if "PERFORMANCE_RATE_LIMIT_TRUSTED_PROXY_IPS" in os.environ else None
     )
     
     # Graceful degradation settings

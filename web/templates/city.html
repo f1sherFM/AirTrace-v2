@@ -313,6 +313,9 @@
             </div>
         </div>
 
+        {% if verified_forecast_count < selected_forecast_hours %}
+        <p class="text-xs text-amber-200" role="status">Проверенный прогноз: {{ verified_forecast_count }} из {{ selected_forecast_hours }} часов. Пропущенные часы не интерполируются.</p>
+        {% endif %}
         <!-- SVG Timeline Chart Container -->
         <div id="forecast-chart-container" class="relative my-4 p-2 panel rounded-2xl bg-slate-900/40"></div>
 

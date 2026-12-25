@@ -12,7 +12,7 @@ function loadWorker({ fetchImpl = async () => { throw new Error('offline'); } } 
         URL, Response, fetch: fetchImpl,
         self: { location: { origin: 'https://airtrace.test' }, addEventListener: (name, fn) => { handlers[name] = fn; },
             skipWaiting: async () => {}, clients: { claim: async () => {} } },
-        caches: { open: async () => cache, keys: async () => ['other-app-cache', 'airtrace-v3.3-cache-v1', 'airtrace-static-v3.6.1', 'airtrace-static-v3.6.2'], delete: async key => deleted.push(key) },
+        caches: { open: async () => cache, keys: async () => ['other-app-cache', 'airtrace-v3.3-cache-v1', 'airtrace-static-v3.6.1', 'airtrace-static-v3.6.2', 'airtrace-static-v3.6.3'], delete: async key => deleted.push(key) },
     });
     function event(url, options = {}) {
         let response;
@@ -44,10 +44,10 @@ test('SW migrates only its own caches and precaches static assets, not dynamic p
     sw.handlers.install({ waitUntil: p => { completion = p; } });
     await completion;
     assert.ok(sw.preloaded.every(asset => asset.startsWith('/static/')));
-    assert.ok(sw.preloaded.includes('/static/js/airtrace_v3.js?v=3.6.2'));
+    assert.ok(sw.preloaded.includes('/static/js/airtrace_v3.js?v=3.6.3'));
     sw.handlers.activate({ waitUntil: p => { completion = p; } });
     await completion;
-    assert.deepEqual(sw.deleted, ['airtrace-v3.3-cache-v1', 'airtrace-static-v3.6.1']);
+    assert.deepEqual(sw.deleted, ['airtrace-v3.3-cache-v1', 'airtrace-static-v3.6.1', 'airtrace-static-v3.6.2']);
 });
 
 function element(attrs = {}) {
@@ -154,4 +154,46 @@ test('map renders a previously measured city and the rest of the catalog without
     assert.match(markers[0].options.icon.html, /42/);
     assert.match(markers[0].popup, /сохранённый замер/);
     assert.match(markers[1].popup, /Требует замера/);
+});
+
+
+test('forecast graph uses real hour positions and does not connect missing hours', () => {
+    const chart = element(); chart.clientWidth = 700;
+    const base = Date.parse('2026-01-01T10:00:00Z');
+    const dataset = [0, 1, 4].map((h, i) => ({timestamp: new Date(base + h * 3600000).toISOString(), aqi: [10, 0, 20][i], time: String(h)}));
+    loadClient({
+        elements: {'forecast-chart-container': chart, 'forecast-svg': element(), 'chart-tooltip': element(), 'hover-line': element()},
+        globals: {window: {addEventListener() {}, FORECAST_DATA: dataset}},
+    });
+    // The full x span is 640px. +1 hour is 1/4 of +4 hours, not the midpoint.
+    assert.match(chart.innerHTML, /<circle cx="40"/);
+    assert.match(chart.innerHTML, /<circle cx="200"/);
+    assert.match(chart.innerHTML, /<circle cx="680"/);
+    assert.match(chart.innerHTML, /<path d="M 40 [\d.]+ L 200 [\d.]+ M 680 [\d.]+" fill="none"/);
+});
+
+test('history graph preserves zero AQI minima and averages', () => {
+    const chart = element(); chart.clientWidth = 700;
+    loadClient({
+        elements: {'trends-chart-container': chart},
+        globals: {window: {addEventListener() {}, TRENDS_DATA: [{aqi_min: 0, aqi_avg: 0, aqi_max: 20, aqi: 10, label: 'Day 1'}, {aqi_min: 10, aqi_avg: 15, aqi_max: 20, aqi: 15, label: 'Day 2'}]}},
+    });
+    assert.match(chart.innerHTML, /<line x1="40" y1="165" x2="40" y2="137"/);
+    assert.match(chart.innerHTML, /<circle cx="40" cy="165"/);
+});
+
+test('dismissed PWA prompt disables dead install button until a new event arrives', async () => {
+    const install = element(), classes = new Set(['hidden']), events = {};
+    install.classList = {add: x => classes.add(x), remove: x => classes.delete(x)};
+    let promptCount = 0;
+    loadClient({elements: {'pwa-install-btn': install}, globals: {window: {addEventListener(name, fn) {events[name] = fn;}}}});
+    const prompt = {preventDefault() {}, async prompt() {promptCount++;}, userChoice: Promise.resolve({outcome: 'dismissed'})};
+    events.beforeinstallprompt(prompt);
+    assert.equal(classes.has('hidden'), false);
+    await install.events.click();
+    assert.equal(classes.has('hidden'), true);
+    await install.events.click();
+    assert.equal(promptCount, 1);
+    events.beforeinstallprompt(prompt);
+    assert.equal(classes.has('hidden'), false);
 });

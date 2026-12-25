@@ -12,6 +12,8 @@ import ipaddress
 from typing import Callable, Optional, Union, Any
 import json
 
+from core.privacy import is_ai_consult_path
+
 from fastapi import FastAPI, Request, Response, HTTPException
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -99,6 +101,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self.ip_rate_limit_enabled = ip_rate_limit_enabled
         self.max_requests_per_ip = max_requests_per_ip_per_minute
         self.ip_burst_limit = int(max_requests_per_ip_per_minute * ip_burst_multiplier)
+        self.ai_ip_request_counts: dict[str, dict] = {}
         self.ip_request_counts: dict[str, dict] = {}  # IP -> {count, reset_time, burst_count}
         
         # Metrics
@@ -191,7 +194,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             headers.update(V2_RESPONSE_HEADERS)
         elif endpoint.startswith("/v3/"):
             headers.update({"X-AirTrace-API-Version": "3", "X-AirTrace-Contract": "v3-public"})
-            if endpoint == "/v3/ai/consult":
+            if is_ai_consult_path(endpoint):
                 headers["Cache-Control"] = "no-store"
         
         logger.warning(
@@ -206,7 +209,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             headers=headers
         )
     
-    def _check_ip_rate_limit(self, client_ip: str) -> tuple[bool, int]:
+    def _check_ip_rate_limit(self, client_ip: str, *, ai_consult: bool = False) -> tuple[bool, int]:
         """
         ✅ FIX #8: Check IP-based rate limit
         
@@ -216,18 +219,21 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         if not self.ip_rate_limit_enabled:
             return True, 0
         
+        # Public AI proxies share a source address with private alert traffic.
+        # Separate bounded IP counters so one route cannot consume the other.
+        counters = self.ai_ip_request_counts if ai_consult else self.ip_request_counts
         current_time = time.time()
         
         # Get or create IP tracking entry
-        if client_ip not in self.ip_request_counts:
-            self.ip_request_counts[client_ip] = {
+        if client_ip not in counters:
+            counters[client_ip] = {
                 "count": 0,
                 "reset_time": current_time + 60,  # 1 minute window
                 "burst_count": 0,
                 "burst_reset_time": current_time + 10  # 10 second burst window
             }
         
-        ip_data = self.ip_request_counts[client_ip]
+        ip_data = counters[client_ip]
         
         # Reset counter if window expired
         if current_time >= ip_data["reset_time"]:
@@ -262,26 +268,26 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         ip_data["burst_count"] += 1
         
         # Cleanup old entries (keep only last 1000 IPs)
-        if len(self.ip_request_counts) > 1000:
+        if len(counters) > 1000:
             # First try to remove expired entries
             expired_ips = [
-                ip for ip, data in self.ip_request_counts.items()
+                ip for ip, data in counters.items()
                 if current_time >= data["reset_time"]
             ]
             
             if expired_ips:
                 # Remove expired entries
                 for ip in expired_ips[:100]:  # Remove up to 100 expired
-                    del self.ip_request_counts[ip]
+                    del counters[ip]
             else:
                 # If no expired entries, remove oldest by reset_time
                 sorted_ips = sorted(
-                    self.ip_request_counts.items(),
+                    counters.items(),
                     key=lambda x: x[1]["reset_time"]
                 )
                 # Remove oldest 100 entries
                 for ip, _ in sorted_ips[:100]:
-                    del self.ip_request_counts[ip]
+                    del counters[ip]
         
         return True, 0
     
@@ -304,7 +310,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             headers.update(V2_RESPONSE_HEADERS)
         elif endpoint.startswith("/v3/"):
             headers.update({"X-AirTrace-API-Version": "3", "X-AirTrace-Contract": "v3-public"})
-            if endpoint == "/v3/ai/consult":
+            if is_ai_consult_path(endpoint):
                 headers["Cache-Control"] = "no-store"
         
         logger.warning(
@@ -336,7 +342,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         policy_name = policy_category.value
         
         # ✅ FIX #8: Check IP-based rate limit first
-        ip_allowed, ip_retry_after = self._check_ip_rate_limit(client_ip)
+        ip_allowed, ip_retry_after = self._check_ip_rate_limit(client_ip, ai_consult=is_ai_consult_path(endpoint))
         if not ip_allowed:
             self.total_requests += 1
             self.blocked_requests += 1

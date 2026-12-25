@@ -9,6 +9,8 @@ import os
 from contextlib import asynccontextmanager
 from typing import Any
 
+from core.privacy import is_ai_consult_path
+
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
@@ -337,7 +339,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
     def _contract_headers(request: Request) -> dict[str, str]:
         if request.url.path.startswith("/v3/"):
             headers = {"X-AirTrace-API-Version": "3", "X-AirTrace-Contract": "v3-public"}
-            if request.url.path == "/v3/ai/consult":
+            if is_ai_consult_path(request.url.path):
                 headers["Cache-Control"] = "no-store"
             return headers
         return dict(V2_RESPONSE_HEADERS)
@@ -359,7 +361,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def request_validation_exception_handler(request: Request, exc: RequestValidationError):
         errors = exc.errors()
-        if request.url.path == "/v3/ai/consult":
+        if is_ai_consult_path(request.url.path):
             # Pydantic error inputs can contain entire private questions.
             errors = [{"loc": [part for part in error["loc"] if isinstance(part, int) or part in {"body", "query", "city", "q", "refresh", "city_key", "question", "force_refresh"}],
                        "type": error["type"], "msg": "Invalid consultation input"} for error in errors]
@@ -382,7 +384,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def general_exception_handler(request: Request, exc: Exception):
-        if request.url.path == "/v3/ai/consult":
+        if is_ai_consult_path(request.url.path):
             logger.error("Unhandled AI consultation exception: %s", type(exc).__name__)
         else:
             logger.error("Unhandled exception: %s: %s", type(exc).__name__, exc)
@@ -422,7 +424,7 @@ def create_api_app() -> FastAPI:
         elif request.url.path.startswith("/v3/"):
             response.headers.setdefault("X-AirTrace-API-Version", "3")
             response.headers.setdefault("X-AirTrace-Contract", "v3-public")
-            if request.url.path == "/v3/ai/consult":
+            if is_ai_consult_path(request.url.path):
                 response.headers["Cache-Control"] = "no-store"
         return response
 

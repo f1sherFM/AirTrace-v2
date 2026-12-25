@@ -75,16 +75,16 @@ def search_cities(query: Optional[str] = None, limit: int = 100) -> CitySearchRe
         if name_lower.startswith(norm_q):
             score = 100
         # Exact prefix on English key
-        elif key_lower.startswith(norm_q) or key_lower.startswith(translit_q):
+        elif key_lower.startswith(norm_q) or (translit_q and key_lower.startswith(translit_q)):
             score = 90
         # Substring in name
         elif norm_q in name_lower:
             score = 80
         # Translit match
-        elif translit_q in name_translit:
+        elif translit_q and translit_q in name_translit:
             score = 70
         # Substring in key
-        elif norm_q in key_lower or translit_q in key_lower:
+        elif norm_q in key_lower or (translit_q and translit_q in key_lower):
             score = 60
         # Substring in region
         elif region_lower and norm_q in region_lower:
@@ -107,4 +107,4 @@ def search_cities(query: Optional[str] = None, limit: int = 100) -> CitySearchRe
     matched.sort(key=lambda pair: (-pair[0], pair[1].name))
     result_items = [item for _, item in matched[:limit]]
 
-    return CitySearchResponse(total=len(result_items), query=query, cities=result_items)
+    return CitySearchResponse(total=len(matched), query=query, cities=result_items)

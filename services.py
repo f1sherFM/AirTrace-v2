@@ -36,8 +36,33 @@ from infrastructure.integrations.weather_api_manager import weather_api_manager
 from config import config
 from confidence_scoring import ConfidenceInputs, calculate_confidence
 from http_transport import create_external_async_client
+from utils import MOSCOW_TZ
 
 logger = logging.getLogger(__name__)
+
+
+def _open_meteo_observed_at(value: Any) -> Optional[datetime]:
+    """The air provider is explicitly requested in Moscow time; preserve actual observations."""
+    if not isinstance(value, str) or "T" not in value:
+        return None
+    try:
+        instant = datetime.fromisoformat(value)
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=MOSCOW_TZ)
+        return instant.astimezone(timezone.utc)
+    except (ValueError, OverflowError):
+        return None
+
+
+def _forecast_pollutant(hourly: dict, key: str, index: int) -> Optional[float]:
+    """Missing/short/invalid pollutant arrays don't invalidate another valid hour."""
+    series = hourly.get(key)
+    if not isinstance(series, list) or index >= len(series):
+        return None
+    value = series[index]
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0:
+        return value
+    return None
 
 
 def mask_coordinates(text: str) -> str:
@@ -337,6 +362,18 @@ class AirQualityService:
         if not current_data:
             raise ValueError("Missing current data in API response")
         
+        # Provider timestamps describe the measurement, not when this request ran.
+        received_at = datetime.now(timezone.utc)
+        observed_at = _open_meteo_observed_at(current_data.get("time"))
+        timestamp = observed_at or received_at
+        age_seconds = int((received_at - observed_at).total_seconds()) if observed_at else None
+        if age_seconds is None or age_seconds < -300:
+            freshness = "unknown"
+        elif age_seconds > 1800:
+            freshness = "stale"
+        else:
+            freshness = "fresh"
+        cache_age = max(0, age_seconds) if age_seconds is not None else None
         # Извлечение данных о загрязнителях
         pollutants = PollutantData(
             pm2_5=current_data.get("pm2_5"),
@@ -373,7 +410,7 @@ class AirQualityService:
             )
             
             return AirQualityData(
-                timestamp=datetime.now(timezone.utc),
+                timestamp=timestamp,
                 location=LocationInfo(latitude=lat, longitude=lon),
                 aqi=aqi_info,
                 pollutants=pollutants,
@@ -387,7 +424,7 @@ class AirQualityService:
                     confidence=confidence_score,
                     confidence_explanation=confidence_reason,
                     fallback_used=True,
-                    cache_age_seconds=0,
+                    cache_age_seconds=cache_age,
                 ),
             )
         
@@ -421,13 +458,18 @@ class AirQualityService:
             ConfidenceInputs(
                 data_source="live",
                 source_available=True,
-                cache_age_seconds=0,
+                cache_age_seconds=cache_age or 0,
                 fallback_used=False,
             )
         )
         
+        if freshness != "fresh":
+            confidence_score = min(confidence_score, 0.4)
+            confidence_reason = "Время актуального замера не подтверждено" if freshness == "unknown" else "Замер старше 30 минут"
+            recommendations = "Проверьте свежесть данных перед принятием решений о здоровье и активности."
+
         return AirQualityData(
-            timestamp=datetime.now(timezone.utc),
+            timestamp=timestamp,
             location=LocationInfo(latitude=lat, longitude=lon),
             aqi=aqi_info,
             pollutants=pollutants,
@@ -437,11 +479,11 @@ class AirQualityService:
             health_warnings=health_warnings,
             metadata=ResponseMetadata(
                 data_source="live",
-                freshness="fresh",
+                freshness=freshness,
                 confidence=confidence_score,
                 confidence_explanation=confidence_reason,
                 fallback_used=False,
-                cache_age_seconds=0,
+                cache_age_seconds=cache_age,
             ),
         )
     
@@ -466,7 +508,7 @@ class AirQualityService:
             raise ValueError("Missing hourly data in API response")
         
         times = hourly_data.get("time", [])
-        if not times:
+        if not isinstance(times, list) or not times:
             raise ValueError("Missing time data in API response")
         
         forecast_list = []
@@ -476,12 +518,15 @@ class AirQualityService:
         
         hour_limit = min(len(times), max_hours) if max_hours is not None else len(times)
         for i in range(hour_limit):
+            timestamp = _open_meteo_observed_at(times[i])
+            if timestamp is None:
+                continue
             pollutants = PollutantData(
-                pm2_5=hourly_data.get("pm2_5", [None])[i],
-                pm10=hourly_data.get("pm10", [None])[i],
-                no2=hourly_data.get("nitrogen_dioxide", [None])[i],
-                so2=hourly_data.get("sulphur_dioxide", [None])[i],
-                o3=hourly_data.get("ozone", [None])[i]
+                pm2_5=_forecast_pollutant(hourly_data, "pm2_5", i),
+                pm10=_forecast_pollutant(hourly_data, "pm10", i),
+                no2=_forecast_pollutant(hourly_data, "nitrogen_dioxide", i),
+                so2=_forecast_pollutant(hourly_data, "sulphur_dioxide", i),
+                o3=_forecast_pollutant(hourly_data, "ozone", i)
             )
             
             # Проверка, что есть хотя бы одно значение загрязнителя для этого часа
@@ -513,7 +558,7 @@ class AirQualityService:
             )
             
             forecast_item = AirQualityData(
-                timestamp=datetime.fromisoformat(times[i].replace('Z', '+00:00')),
+                timestamp=timestamp,
                 location=LocationInfo(latitude=lat, longitude=lon),
                 aqi=aqi_info,
                 pollutants=pollutants,

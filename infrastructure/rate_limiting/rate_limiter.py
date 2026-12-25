@@ -24,6 +24,7 @@ from infrastructure.rate_limiting.rate_limit_types import (
     RateLimitResult, RateLimitInfo, RateLimitMetrics
 )
 from config import config
+from core.privacy import is_ai_consult_path
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +107,12 @@ class RateLimiter:
                 burst_multiplier=1.0,
                 window_size_seconds=60,
                 identifier_strategy=RateLimitStrategy.COMBINED
+            ),
+            EndpointCategory.AI_CONSULT: RateLimitConfig(
+                requests_per_minute=10,
+                burst_multiplier=1.0,
+                window_size_seconds=60,
+                identifier_strategy=RateLimitStrategy.IP_BASED
             ),
             EndpointCategory.HEALTH_CHECKS: RateLimitConfig(
                 requests_per_minute=1000,
@@ -454,6 +461,8 @@ class RateLimiter:
     def get_endpoint_category(self, endpoint_path: str, method: Optional[str] = None) -> EndpointCategory:
         """Determine endpoint category from path"""
         normalized_method = (method or "GET").upper()
+        if is_ai_consult_path(endpoint_path):
+            return EndpointCategory.AI_CONSULT
         if endpoint_path == "/v2/alerts" or endpoint_path.startswith("/v2/alerts/"):
             if normalized_method == "GET":
                 return EndpointCategory.ALERTS_READ

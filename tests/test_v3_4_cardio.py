@@ -1,5 +1,7 @@
 """Tests for AirTrace v3.4 Cardio & Outdoor Running/Walking Engine."""
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from fastapi.testclient import TestClient
 from unittest.mock import AsyncMock
@@ -17,6 +19,7 @@ from domain.cardio import (
 from main import app
 
 client = TestClient(app)
+ADVISORY_TIME = datetime(2026, 1, 1, 10, tzinfo=timezone.utc)
 
 
 def test_thermal_zone_siberian_calibration():
@@ -179,10 +182,13 @@ def test_api_v3_cardio_city_not_found():
     assert response.status_code == 404
 
 
-def _report(*, aqi=20, temp=10.0, apparent_temp=10.0, pm25=5.0, nmu=False, hourly=False):
+def _report(
+    *, aqi=20, temp=10.0, apparent_temp=10.0, pm25=5.0, nmu=False,
+    hourly=False, weather_code=0, precipitation=0.0,
+):
     telemetry = {
         "temperature": temp, "apparent_temperature": apparent_temp,
-        "precipitation": 0.0, "weather_code": 0, "wind_speed": 5.0,
+        "precipitation": precipitation, "weather_code": weather_code, "wind_speed": 5.0,
     }
     return analyze_city_cardio(
         city_key="moscow", city_name="Москва", region="Москва",
@@ -236,21 +242,21 @@ def test_activity_advisory_escalates_monotonically():
     for aqi in (20, 80, 120, 250):
         prior = None
         for nmu in ("none", "low", "medium", "high", "critical"):
-            result = generate_activity_advisories(aqi_value=aqi, nmu_level=nmu)
+            result = generate_activity_advisories(aqi_value=aqi, nmu_level=nmu, generated_at=ADVISORY_TIME)
             levels = [rank[card.status] for card in result.activities]
             assert result.aqi == aqi
             if prior is not None:
                 assert all(new >= old for old, new in zip(prior, levels))
             prior = levels
         assert all(level == 3 for level in prior)
-    critical = generate_activity_advisories(aqi_value=20, nmu_level="critical")
+    critical = generate_activity_advisories(aqi_value=20, nmu_level="critical", generated_at=ADVISORY_TIME)
     assert "НМУ" in critical.summary or "метеоусловий" in critical.summary
 
 
 def test_untrusted_aqi_does_not_produce_green_advisory():
     from domain.advisory import generate_activity_advisories
 
-    result = generate_activity_advisories(aqi_value=0, data_available=False)
+    result = generate_activity_advisories(aqi_value=0, data_available=False, generated_at=ADVISORY_TIME)
     assert not result.data_available
     assert all(card.status == "unavailable" for card in result.activities)
 
@@ -262,3 +268,45 @@ def test_missing_pm25_never_produces_green_cardio():
     assert report.best_window_today is None
     assert report.recommendations["jogging"].status == "danger"
     assert "Нет данных о PM2.5" in report.air_quality_summary
+
+
+@pytest.mark.parametrize("code", [95, 96, 97, 99])
+@pytest.mark.parametrize("temp", [-28.0, 10.0])
+def test_thunderstorms_block_all_activities_even_without_precipitation(code, temp):
+    report = _report(temp=temp, apparent_temp=temp, weather_code=code, hourly=True)
+    assert report.overall_score <= 35
+    assert report.weather_score <= 35
+    assert "Гроза" in report.surface_label
+    assert "Гроза" in report.weather_summary
+    assert all(r.status == "danger" and r.max_duration_minutes == 0 for r in report.recommendations.values())
+    assert report.best_window_today is None
+    assert not report.hourly_timeline[0].is_green_window
+
+
+@pytest.mark.parametrize("code", [45, 48, 55, 65, 75, 82, 86])
+def test_heavy_weather_and_fog_are_not_green_windows(code):
+    report = _report(weather_code=code, hourly=True, precipitation=6.0)
+    assert report.overall_score < 70
+    assert report.best_window_today is None
+    assert not report.hourly_timeline[0].is_green_window
+
+
+@pytest.mark.parametrize("code", [4, 94, 97.5, 100, -1, True])
+def test_undocumented_weather_codes_fail_closed(code):
+    with pytest.raises(ValueError, match="Unsupported"):
+        determine_surface_condition(code, 10.0, 0.0)
+    with pytest.raises(ValueError, match="Unsupported"):
+        _report(weather_code=code)
+
+
+def test_advisory_uses_explicit_time_without_clock_dependency():
+    from domain.advisory import generate_activity_advisories
+
+    aware_time = ADVISORY_TIME.astimezone(timezone(timedelta(hours=5)))
+    for available in (True, False):
+        kwargs = dict(aqi_value=20, data_available=available, generated_at=aware_time)
+        result = generate_activity_advisories(**kwargs)
+        assert result.generated_at == ADVISORY_TIME.isoformat()
+        assert result == generate_activity_advisories(**kwargs)
+    with pytest.raises(ValueError, match="timezone aware"):
+        generate_activity_advisories(aqi_value=20, generated_at=ADVISORY_TIME.replace(tzinfo=None))

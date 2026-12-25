@@ -33,7 +33,9 @@ class AirTraceAIAdvisor:
         max_tokens: Optional[int] = None,
     ):
         self.api_key = api_key if api_key is not None else os.getenv("GROQ_API_KEY", "")
-        self.base_url = (base_url or os.getenv("AI_BASE_URL", "https://api.groq.com/openai/v1")).rstrip("/")
+        self.base_url = (
+            base_url if base_url is not None else os.getenv("AI_BASE_URL", "https://api.groq.com/openai/v1")
+        ).rstrip("/")
         self.model = model or os.getenv("AI_MODEL", "openai/gpt-oss-120b")
         self.daily_limit = daily_limit if daily_limit is not None else int(os.getenv("AI_DAILY_RATE_LIMIT", "60"))
         # Cache TTL default is 300 seconds (5 minutes) for non-forced requests.
@@ -43,6 +45,20 @@ class AirTraceAIAdvisor:
         self.max_tokens = max_tokens if max_tokens is not None else int(os.getenv("AI_MAX_TOKENS", "1200"))
         self._cache: OrderedDict[str, Tuple[float, Dict[str, Any]]] = OrderedDict()
         self._requests: deque[float] = deque()
+
+    def _has_secure_provider_url(self) -> bool:
+        """Do not transmit credentials or questions to non-HTTPS/ambiguous URLs."""
+        try:
+            url = httpx.URL(self.base_url)
+        except (httpx.InvalidURL, ValueError):
+            return False
+        return bool(
+            url.scheme == "https"
+            and url.host
+            and not url.userinfo
+            and not url.query
+            and not url.fragment
+        )
 
     def _clean_rate_limiter(self, now: float) -> int:
         """Purge attempts older than 24h; the quota is per server process."""
@@ -96,9 +112,13 @@ class AirTraceAIAdvisor:
                 "generated_at": datetime.now(timezone.utc).isoformat(),
             }
 
-        def fallback(reason: str = "") -> Dict[str, Any]:
+        def fallback(
+            reason: str = "", *, provider_attempted: bool = False, message: str = ""
+        ) -> Dict[str, Any]:
             return result(
-                self._generate_deterministic_analysis(city_name, report, user_question),
+                message + self._generate_deterministic_analysis(
+                    city_name, report, user_question, provider_attempted=provider_attempted
+                ),
                 f"airtrace-expert-rules{reason}",
             )
 
@@ -120,6 +140,13 @@ class AirTraceAIAdvisor:
             self._store_generic(cache_key, now, answer)
             return answer
 
+        if not self._has_secure_provider_url():
+            logger.warning("AI_BASE_URL must be an absolute HTTPS endpoint without credentials, query or fragment.")
+            return fallback(
+                " (invalid provider configuration)",
+                message="Внешняя консультация недоступна: не настроен корректный HTTPS-адрес.\n\n",
+            )
+
         if remaining <= 0:
             logger.warning("AirTrace AI daily rate limit reached (%d attempts).", self.daily_limit)
             return fallback(" (limit reached)")
@@ -127,8 +154,11 @@ class AirTraceAIAdvisor:
         # Reserve synchronously before the first await. Concurrent calls and
         # failed/timeout requests still consume capacity (they may be billed).
         self._requests.append(now)
+        provider_attempted = False
         try:
-            async with httpx.AsyncClient(trust_env=True, timeout=httpx.Timeout(15.0, connect=6.0)) as client:
+            async with httpx.AsyncClient(
+                trust_env=True, follow_redirects=False, timeout=httpx.Timeout(15.0, connect=6.0)
+            ) as client:
                 headers = {
                     "Authorization": f"Bearer {self.api_key}",
                     "Content-Type": "application/json",
@@ -142,12 +172,13 @@ class AirTraceAIAdvisor:
                     "temperature": 0.75,
                     "max_tokens": self.max_tokens,
                 }
+                provider_attempted = True
                 resp = await client.post(f"{self.base_url}/chat/completions", headers=headers, json=payload)
                 resp.raise_for_status()
                 choice = resp.json()["choices"][0]
                 ai_text = choice["message"].get("content")
                 if not isinstance(ai_text, str) or not ai_text.strip() or choice.get("finish_reason") != "stop":
-                    return fallback(" (incomplete response)")
+                    return fallback(" (incomplete response)", provider_attempted=True)
 
                 answer = result(
                     "Справочная информация об окружающей среде, не медицинское заключение. "
@@ -162,7 +193,7 @@ class AirTraceAIAdvisor:
             # Do not log questions, generated content, provider response bodies
             # or headers; they can contain sensitive data or credentials.
             logger.warning("Groq API request failed (%s). Using local rules.", type(exc).__name__)
-            return fallback(" (fallback)")
+            return fallback(" (fallback)", provider_attempted=provider_attempted)
 
     def _build_system_prompt(self) -> str:
         return (
@@ -214,13 +245,22 @@ class AirTraceAIAdvisor:
         city_name: str,
         report: CardioAnalysisReport,
         user_question: Optional[str] = None,
+        *,
+        provider_attempted: bool = False,
     ) -> str:
-        """Deterministic fallback generating high-quality structured takeaways without API."""
+        """Generate local advice, without asserting an unknown provider outcome."""
+        note = "Справочная информация об окружающей среде, не медицинское заключение."
+        if provider_attempted:
+            note += (
+                " Внешний запрос мог быть получен и обработан провайдером; "
+                "его ответ не использован. Показаны только общие правила."
+            )
+        elif user_question:
+            note += " Персональный вопрос не передавался внешней модели; показаны только общие правила."
         if not report.pm25_available:
             return (
-                "Нет данных о PM2.5; нельзя надёжно оценить условия для активности "
-                "по имеющимся показателям. Сверьте свежие местные данные и предупреждения. "
-                "Персональный вопрос нейросети не передан. Это не медицинское заключение."
+                note + "\n\nНет данных о PM2.5; нельзя надёжно оценить условия для активности "
+                "по имеющимся показателям. Сверьте свежие местные данные и предупреждения."
             )
         air_part = f"🫁 **Воздух и лёгкие**: {report.air_quality_summary}"
         weather_part = f"🌡️ **Погода**: {report.weather_summary}"
@@ -238,9 +278,6 @@ class AirTraceAIAdvisor:
         else:
             time_part = "⏰ **Зелёное окно**: по доступному прогнозу подходящее время не определено."
 
-        note = "Справочная информация об окружающей среде, не медицинское заключение."
-        if user_question:
-            note += " Персональный вопрос не обработан нейросетью; приведены только общие правила."
         return "\n\n".join((note, air_part, weather_part, run_part, time_part))
 
 

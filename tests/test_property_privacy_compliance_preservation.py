@@ -13,7 +13,8 @@ import re
 from datetime import datetime, timezone
 from hypothesis import given, strategies as st, settings, HealthCheck
 from fastapi.testclient import TestClient
-from unittest.mock import patch, MagicMock
+from unittest.mock import patch, AsyncMock
+from types import SimpleNamespace
 from typing import Dict, Any
 
 from main import app
@@ -198,67 +199,68 @@ class TestPrivacyCompliancePreservation:
             (59.9311, 30.3609),  # St. Petersburg
         ]
         
+        from infrastructure.integrations.connection_pool import APIResponse, ServiceType
+
+        air_service = unified_weather_service.air_quality_service
         for lat, lon in test_coordinates:
-            # Mock external APIs to avoid actual network calls
-            with patch('infrastructure.integrations.connection_pool.get_connection_pool_manager') as mock_pool_manager:
-                mock_manager = MagicMock()
-                mock_pool_manager.return_value = mock_manager
-                
-                from infrastructure.integrations.connection_pool import APIResponse
-                
-                async def mock_execute_request(service_type, request):
-                    return APIResponse(
-                        status_code=200,
-                        data={
-                            "latitude": lat,
-                            "longitude": lon,
-                            "current": {
-                                "pm10": 25.0,
-                                "pm2_5": 15.0,
-                                "nitrogen_dioxide": 30.0,
-                                "sulphur_dioxide": 10.0,
-                                "ozone": 80.0
-                            }
-                        },
-                        headers={},
-                        response_time=0.1
-                    )
-                
-                from unittest.mock import AsyncMock
-                mock_manager.execute_request = AsyncMock(side_effect=mock_execute_request)
-                
-                with patch.object(config.performance, 'connection_pooling_enabled', True):
-                    # Test current weather endpoint
-                    response = client.get(f"/weather/current?lat={lat}&lon={lon}")
-                    
-                    # API should still work (compatibility preserved)
-                    assert response.status_code == 200
-                    data = response.json()
-                    
-                    # Verify required fields are present (API compatibility)
-                    required_fields = ["timestamp", "location", "aqi", "pollutants", "recommendations"]
-                    for field in required_fields:
-                        assert field in data, f"Missing required API field: {field}"
-                    
-                    # Verify Russian localization is preserved
-                    assert "aqi" in data
-                    aqi_category = data["aqi"]["category"]
-                    assert isinstance(aqi_category, str)
-                    
-                    # Should contain Russian text
-                    russian_categories = ["Хорошо", "Умеренное", "Вредно", "Очень вредно", "Опасно", "Нет данных"]
-                    assert any(cat in aqi_category for cat in russian_categories), \
-                        f"AQI category should be in Russian: {aqi_category}"
-                    
-                    # Verify recommendations are in Russian
-                    recommendations = data["recommendations"]
-                    assert isinstance(recommendations, str)
-                    assert len(recommendations) > 0, "Recommendations should not be empty"
-                    
-                    # Should contain Cyrillic characters (Russian text)
-                    cyrillic_pattern = r'[а-яё]'
-                    assert re.search(cyrillic_pattern, recommendations, re.IGNORECASE), \
-                        f"Recommendations should be in Russian: {recommendations[:100]}..."
+            # Prepare one provider response per iteration; patch the lookup site in
+            # services.py, not the original import source. Disable caches and the
+            # second provider so a cached value or fallback cannot satisfy the test.
+            provider_response = APIResponse(
+                status_code=200,
+                data={
+                    "latitude": lat,
+                    "longitude": lon,
+                    "current": {
+                        "time": datetime.now(timezone.utc).isoformat(),
+                        "pm10": 25.0,
+                        "pm2_5": 15.0,
+                        "nitrogen_dioxide": 30.0,
+                        "sulphur_dioxide": 10.0,
+                        "ozone": 80.0,
+                    },
+                },
+                headers={},
+                response_time=0.1,
+            )
+            mock_manager = SimpleNamespace(execute_request=AsyncMock(return_value=provider_response))
+            with (
+                patch("services.get_connection_pool_manager", return_value=mock_manager),
+                patch.object(air_service, "use_connection_pool", True),
+                patch.object(air_service, "_open_meteo_rate_limited_until", None),
+                patch.object(air_service.cache_manager, "get", AsyncMock(return_value=None)),
+                patch.object(air_service.cache_manager, "set", AsyncMock()),
+                patch.object(unified_weather_service.cache_manager, "get", AsyncMock(return_value=None)),
+                patch.object(unified_weather_service.cache_manager, "set", AsyncMock()),
+                patch.object(unified_weather_service, "_current_persistence_callback", None),
+                patch.object(config.weather_api, "enabled", False),
+            ):
+                response = client.get(f"/weather/current?lat={lat}&lon={lon}")
+
+            # Require that the expected provider was actually called; a stale
+            # or synthetic response must not make compatibility tests pass.
+            mock_manager.execute_request.assert_awaited_once()
+            service_type, provider_request = mock_manager.execute_request.await_args.args
+            assert service_type == ServiceType.OPEN_METEO
+            assert provider_request.params["latitude"] == lat
+            assert provider_request.params["longitude"] == lon
+            assert response.status_code == 200
+            data = response.json()
+            assert data["pollutants"]["pm2_5"] == 15.0
+            assert data["pollutants"]["pm10"] == 25.0
+            assert data["metadata"]["data_source"] == "live"
+            assert data["metadata"]["freshness"] == "fresh"
+
+            # Verify compatibility fields and Russian localization.
+            for field in ("timestamp", "location", "aqi", "pollutants", "recommendations"):
+                assert field in data, f"Missing required API field: {field}"
+            aqi_category = data["aqi"]["category"]
+            assert isinstance(aqi_category, str)
+            russian_categories = ("Хорошее", "Хорошо", "Умеренное", "Вредно", "Очень вредно", "Опасно", "Нет данных")
+            assert any(cat in aqi_category for cat in russian_categories), f"AQI category should be in Russian: {aqi_category}"
+            recommendations = data["recommendations"]
+            assert isinstance(recommendations, str) and recommendations
+            assert re.search(r"[а-яё]", recommendations, re.IGNORECASE), "Recommendations should be in Russian"
     
     @given(
         cache_operations=st.lists(

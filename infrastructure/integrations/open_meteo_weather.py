@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 from http_transport import create_external_async_client
+from domain.cardio import OPEN_METEO_WEATHER_CODES
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,7 @@ class OpenMeteoWeatherService:
         if key in _WEATHER_CACHE:
             cached_at, data = _WEATHER_CACHE[key]
             if now - cached_at < _WEATHER_CACHE_TTL:
-                return data
+                return self._select_hourly_window(data)
 
         params = {
             "latitude": round(lat, 4),
@@ -63,7 +64,7 @@ class OpenMeteoWeatherService:
             raw = resp.json()
             processed = self._process_weather_payload(raw)
             _WEATHER_CACHE[key] = (now, processed)
-            return processed
+            return self._select_hourly_window(processed)
         except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
             # Never substitute typical seasonal weather for observed conditions.
             logger.warning("Open-Meteo weather unavailable (%s)", type(exc).__name__)
@@ -90,7 +91,7 @@ class OpenMeteoWeatherService:
                 raise ValueError(f"Missing or invalid Open-Meteo field: {key}")
             if name in ("precipitation", "wind_speed", "wind_gusts", "weather_code") and value < 0:
                 raise ValueError(f"Invalid Open-Meteo field: {key}")
-            if name == "weather_code" and (int(value) != value or value > 99):
+            if name == "weather_code" and (int(value) != value or value not in OPEN_METEO_WEATHER_CODES):
                 raise ValueError("Invalid Open-Meteo weather code")
             item[name] = value
         return item
@@ -105,12 +106,13 @@ class OpenMeteoWeatherService:
             raise ValueError("Open-Meteo current weather is not recent")
         current = self._validated_item(current_data, current=True)
         current["timestamp"] = current_at.isoformat()
-        first_hour = current_at.replace(minute=0, second=0, microsecond=0)
+        first_hour = now.replace(minute=0, second=0, microsecond=0)
         hourly_items = []
         for i, raw_timestamp in enumerate(times):
             try:
                 timestamp = self._time_utc(raw_timestamp)
-                if not first_hour <= timestamp < first_hour + timedelta(hours=24):
+                # Retain one extra hour for cache hits across the hour boundary.
+                if not first_hour <= timestamp < first_hour + timedelta(hours=25):
                     continue
                 source_item = {key: values[i] for key, values in hourly_data.items()
                                if key != "time" and isinstance(values, list) and i < len(values)}
@@ -120,6 +122,15 @@ class OpenMeteoWeatherService:
             except (TypeError, ValueError, OverflowError):
                 logger.debug("Skipping incomplete Open-Meteo forecast hour", exc_info=True)
         return {"current": current, "hourly": hourly_items}
+
+    def _select_hourly_window(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        start = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+        end = start + timedelta(hours=24)
+        return {
+            **data,
+            "hourly": [item for item in data["hourly"]
+                       if start <= self._time_utc(item["timestamp"]) < end],
+        }
 
     async def close(self):
         await self.client.aclose()

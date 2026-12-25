@@ -10,7 +10,8 @@ from typing import Any, List, Optional
 from pydantic import BaseModel, Field
 
 from application.queries.readonly import query_current_air_quality
-from application.queries.data_quality import as_utc, is_verified_air_quality
+from application.queries.data_quality import as_utc, is_verified_air_quality, finite_number
+from domain.aqi.calculator import AQICalculator
 from core.settings import load_cities_config
 
 logger = logging.getLogger(__name__)
@@ -118,11 +119,15 @@ async def _fetch_city_ranking_item(key: str, city_cfg: Any) -> Optional[CityRank
         )
         if not is_verified_air_quality(data):
             return None
-        dominant = None
-        if data.pollutants and data.pollutants.pm2_5 is not None:
-            dominant = "PM2.5"
-        elif data.pollutants and data.pollutants.no2 is not None:
-            dominant = "NO2"
+        # Use the same regulatory index scale, not whichever concentration field is present.
+        calculator = AQICalculator()
+        labels = {"pm2_5": "PM2.5", "pm10": "PM10", "no2": "NO2", "so2": "SO2", "o3": "O3"}
+        scores = {labels[name]: calculator.calculate_aqi({name: value})[0]
+                  for name, value in data.pollutants.model_dump().items()
+                  if name in labels and finite_number(value) and value >= 0}
+        top_score = max(scores.values(), default=0)
+        leaders = [label for label, score in scores.items() if score == top_score and score > 0]
+        dominant = leaders[0] if len(leaders) == 1 else None
 
         item = CityRankingItem(
             key=key,

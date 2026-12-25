@@ -94,7 +94,7 @@ def _mock_provider(monkeypatch, *, fail=False, finish_reason="stop"):
         calls.append(json)
         await asyncio.sleep(0)
         if fail:
-            raise httpx.ConnectError("synthetic transport failure")
+            raise httpx.ReadTimeout("synthetic provider read timeout")
         return httpx.Response(
             200, request=httpx.Request("POST", url),
             json={"choices": [{"message": {"content": "Synthetic informational response"}, "finish_reason": finish_reason}]},
@@ -131,7 +131,7 @@ async def test_cache_depends_on_telemetry_and_severe_conditions_bypass_remote(mo
     assert latest["cached"] is False
     assert latest["model"].startswith("airtrace-expert-rules")
     assert len(calls) == 1
-    assert "не обработан нейросетью" in latest["verdict"]
+    assert "не передавался внешней модели" in latest["verdict"]
     assert "Отложите уличную пробежку" in latest["verdict"]
     assert "подходящее время не определено" in latest["verdict"]
 
@@ -185,3 +185,39 @@ async def test_missing_particulate_measurement_never_calls_ai(monkeypatch):
     response = await advisor.consult(city_name="Москва", city_key="moscow", report=report)
     assert not calls
     assert response["model"].startswith("airtrace-expert-rules")
+
+
+@pytest.mark.parametrize("fail,finish_reason", [(True, "stop"), (False, "length")])
+async def test_attempted_private_question_fallback_does_not_claim_not_sent(monkeypatch, fail, finish_reason):
+    calls = _mock_provider(monkeypatch, fail=fail, finish_reason=finish_reason)
+    advisor = AirTraceAIAdvisor(api_key="synthetic-key", daily_limit=5)
+    question = "Synthetic private text"
+    response = await advisor.consult(
+        city_name="Москва", city_key="moscow", report=_report(), user_question=question,
+    )
+    assert len(calls) == 1
+    assert "мог быть получен и обработан провайдером" in response["verdict"]
+    assert "ответ не использован" in response["verdict"]
+    assert "не передавался" not in response["verdict"]
+    assert question not in response["verdict"]
+    assert not response["cached"] and not advisor._cache
+
+
+@pytest.mark.parametrize("base_url", [
+    "http://provider.invalid/v1", "ftp://provider.invalid", "//provider.invalid",
+    "https:///v1", "https://name:secret@provider.invalid/v1",
+    "https://provider.invalid/v1?redirect=elsewhere", "https://provider.invalid/v1#fragment",
+    "",
+])
+async def test_insecure_or_ambiguous_provider_url_never_transmits(monkeypatch, base_url):
+    calls = _mock_provider(monkeypatch)
+    advisor = AirTraceAIAdvisor(api_key="synthetic-key", base_url=base_url, daily_limit=5)
+    response = await advisor.consult(
+        city_name="Москва", city_key="moscow", report=_report(), user_question="Synthetic private text",
+    )
+    assert not calls
+    assert response["remaining_daily"] == 5
+    assert "invalid provider configuration" in response["model"]
+    assert "HTTPS-адрес" in response["verdict"]
+    assert "не передавался внешней модели" in response["verdict"]
+    assert "Synthetic private text" not in response["verdict"]

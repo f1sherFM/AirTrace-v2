@@ -123,3 +123,26 @@ def test_installed_sentry_sdk_supports_privacy_options():
 
     assert {"send_default_pii", "max_request_body_size", "include_local_variables",
             "before_send", "before_send_transaction", "before_breadcrumb"} <= DEFAULT_OPTIONS.keys()
+
+
+def test_sentry_encoded_consultation_alias_is_redacted():
+    marker = "SYNTHETIC_QUESTION_FROM_ENCODED_URL"
+    event = {
+        "request": {"url": f"https://example.invalid/proxy/v3/ai/%63onsult/?%71={marker}",
+                    "method": "GET", "data": marker},
+        "exception": {"values": [{"type": "ValueError", "value": marker}]},
+    }
+    cleaned = sentry_module.sanitize_sentry_event(event)
+    assert marker not in repr(cleaned)
+    assert cleaned["request"]["url"] == "/v3/ai/consult"
+    assert sentry_module.sanitize_sentry_transaction(event) is None
+    assert sentry_module.sanitize_sentry_breadcrumb({"data": {"url": event["request"]["url"], "body": marker}}) is None
+
+
+def test_sentry_full_non_ai_request_url_omits_query():
+    cleaned = sentry_module.sanitize_sentry_event({"request": {
+        "url": "https://example.invalid/v3/current?lat=55.7558&lon=37.6176",
+        "query_string": "lat=55.7558&lon=37.6176",
+    }})
+    assert cleaned["request"]["url"] == "https://example.invalid/v3/current"
+    assert "55.7558" not in repr(cleaned) and "37.6176" not in repr(cleaned)

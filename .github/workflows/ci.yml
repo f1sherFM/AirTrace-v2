@@ -67,9 +67,11 @@ jobs:
             tests/test_stage3_public_openapi.py \
             tests/test_stage4_v2_alerts_api.py \
             tests/test_stage5_alerts_ui.py \
+            tests/test_stage5_forecast_grouping.py \
             tests/test_sentry_bootstrap.py \
             tests/test_production_compose_assets.py \
             tests/test_property_confidence_scoring.py \
+            tests/test_property_privacy_compliance_preservation.py::TestPrivacyCompliancePreservation::test_api_compatibility_preservation_property \
             tests/test_stage1_app_factory.py \
             tests/test_rate_limit_manager_live_instance.py \
             tests/test_medium_priority_fixes.py::TestRateLimitMiddlewareSecurityAndPathMatching \
