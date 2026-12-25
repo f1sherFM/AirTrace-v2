@@ -6,26 +6,35 @@
 ![FastAPI](https://img.shields.io/badge/FastAPI-SSR%20%2B%20API-009688.svg?logo=fastapi&logoColor=white)
 ![Postgres](https://img.shields.io/badge/Postgres-16-336791.svg?logo=postgresql&logoColor=white)
 ![Redis](https://img.shields.io/badge/Redis-7-DC382D.svg?logo=redis&logoColor=white)
-![Status](https://img.shields.io/badge/status-v3%20ready-16a34a.svg)
+![Status](https://img.shields.io/badge/status-v3.6%20beta-0d9488)
 
 Standalone repository for the AirTrace platform: `v3` API and Lifestyle Advisory Engine, 75+ Russian cities catalog, interactive SVG charts, Python SSR web app, Postgres-backed alerts, Telegram delivery, and production deployment assets.
 
 ## What's New in AirTrace v3
 
 - **75+ Russian Cities & Smart Search**: Instant fuzzy search across major industrial, regional, and population centers with Cyrillic/Latin transliteration support.
-- **Domain Lifestyle & Health Advisory Engine**: Computes structured recommendations for outdoor sports, window ventilation, masks/respirators, HEPA air purifiers, and sensitive groups.
-- **Interactive SVG Forecast Timeline**: Beautiful responsive hourly charts with colored SanPiN threshold bands, hover tooltips, and zero runtime dependencies.
-- **National Air Quality Ranking**: Live comparative overview of cleanest cities vs pollution/NMU watch zones.
+- **Domain Lifestyle & Health Advisory Engine**: Provides non-clinical, informational guidance for outdoor activities, ventilation, air filtration and sensitive groups. Unverified observations do not produce positive advice.
+- **Interactive SVG Forecast Timeline**: Beautiful responsive hourly charts with colored AQI threshold bands, hover tooltips, and zero runtime dependencies.
+- **National Air Quality Ranking**: Comparative overview of cities with verified measurements; coverage varies by data availability.
+- **Cardio dashboard and optional AI advisor**: Informational RunScore estimates using aligned air/weather data and optional external AI for general questions; neither provides a guarantee of safety.
 - **LocalStorage Favorites**: Star favorite cities for one-click access in the header.
 - **Public API v3**:
   - `GET /v3/cities`: Search and catalog of 75+ cities.
   - `GET /v3/cities/ranking`: National air quality ranking.
-  - `GET /v3/activities/advice`: Lifestyle and health recommendations.
+  - `GET /v3/activities/advice`: Informational activity advice; unverified data is indicated as unavailable.
   - `GET /v3/current`: Current air quality with city-name resolution (`?city=kazan`).
-  - `GET /v3/forecast`: Forecast with peak pollution and safe window summaries.
+  - `GET /v3/forecast`: Verified forecast with peak AQI and a nullable lower-risk period (`safest_hour`); no forecast guarantees personal safety.
   - `GET /v3/history` & `GET /v3/trends`: Historical and trend data.
-  - Full backward compatibility with `v2` and `v1`.
+  - `GET /v3/cardio/{city}`: Environmental cardio analysis; unavailable if required telemetry is missing.
+  - `POST /v3/ai/consult`: General questions (up to 1,000 characters); `GET` is for generic advice only.
+  - Existing v1/v2 endpoints retained; focused regression tests check compatibility.
 - Details: [docs/airtrace_v3_release.md](docs/airtrace_v3_release.md)
+
+## Data and privacy
+
+AirTrace is an environmental information service, not a medical assessment. AQI, forecast windows, and RunScore are estimates; use local warnings and individual medical guidance where applicable. When reliable inputs are unavailable, advice is marked unavailable instead of inventing a favorable measurement. The PWA caches static assets, not live risk assessments or private pages.
+
+The optional AI provider receives the selected city, environmental context and submitted question when enabled. Do not enter personal or medical details. Leave `GROQ_API_KEY` blank to use deterministic rules; see [production settings](docs/production_compose_profile.md) for the per-process quota and credential handling.
 
 ## Live Status
 
@@ -76,6 +85,7 @@ ALERTS_API_KEY=...
 TELEGRAM_BOT_TOKEN=...
 SENTRY_DSN=...
 API_BASE_URL=http://127.0.0.1:8000
+GROQ_API_KEY=
 ```
 
 ### Production
@@ -118,11 +128,7 @@ Examples:
 .\.venv\Scripts\python -m pytest tests\test_stage5_alerts_ui.py -q
 ```
 
-CI already checks:
-
-- compile safety
-- focused regression pack
-- production compose assets
+CI checks Python compilation, the legacy and v3 focused Python regressions with network sockets blocked, JavaScript/service-worker regressions on Node 22, and production compose assets. This is not a full live-provider, clinical, or deployment validation. The separate CodeRabbit GitHub App review must cover the final PR commit before merge.
 
 ## Current Focus
 

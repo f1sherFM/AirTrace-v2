@@ -5,6 +5,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from web.web_app import app
+from tests.v3_ssr_fixtures import stub_v3_ssr_telemetry
+
+pytestmark = pytest.mark.usefixtures("stub_v3_ssr_telemetry")
 
 client = TestClient(app)
 

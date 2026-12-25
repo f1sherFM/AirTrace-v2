@@ -36,13 +36,14 @@ dependencies = [
     "alembic>=1.14.0",
     "asyncpg>=0.30.0",
     "python-multipart>=0.0.6",
-    "sentry-sdk[fastapi]>=2.0.0",
+    "sentry-sdk[fastapi]>=2.0.0,<3.0.0",
 ]
 
 [project.optional-dependencies]
 test = [
     "pytest>=7.4.0",
     "pytest-asyncio>=0.21.0",
+    "pytest-socket>=0.8.1",
     "hypothesis>=6.88.0",
     "httpx>=0.25.0",
     "aiosqlite>=0.20.0",

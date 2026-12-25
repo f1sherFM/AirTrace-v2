@@ -1,6 +1,6 @@
 """Integration and contract tests for AirTrace v3 API."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -29,7 +29,7 @@ def _mock_air_quality(lat: float = 55.7558, lon: float = 37.6176, aqi_val: int =
         recommendations="Отличное время для прогулок",
         nmu_risk="none",
         health_warnings=[],
-        metadata=ResponseMetadata(data_source="mock", freshness="fresh", confidence=0.95),
+        metadata=ResponseMetadata(data_source="live", freshness="fresh", confidence=0.95),
     )
 
 
@@ -122,7 +122,11 @@ def test_v3_current_air_quality_by_coordinates():
 
 
 def test_v3_forecast_with_summary():
-    mock_items = [_mock_air_quality(aqi_val=30 + i) for i in range(24)]
+    start = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    mock_items = [_mock_air_quality(aqi_val=30 + i).model_copy(update={
+        "timestamp": start + timedelta(hours=i),
+        "metadata": ResponseMetadata(data_source="forecast", freshness="fresh", confidence=0.75)
+    }) for i in range(24)]
     with patch("api.v3.routes.query_forecast_air_quality", AsyncMock(return_value=mock_items)):
         response = client.get("/v3/forecast?city=moscow&hours=24")
         assert response.status_code == 200
@@ -140,7 +144,8 @@ def test_v3_national_ranking():
     record_city_ranking_snapshot(key="moscow", name="Москва", lat=55.75, lon=37.61, aqi=42, aqi_category="Хорошо", aqi_color="#00E400")
     record_city_ranking_snapshot(key="spb", name="Санкт-Петербург", lat=59.93, lon=30.33, aqi=28, aqi_category="Хорошо", aqi_color="#00E400")
 
-    response = client.get("/v3/cities/ranking")
+    with patch("application.queries.ranking.query_current_air_quality", AsyncMock(return_value=_mock_air_quality())):
+        response = client.get("/v3/cities/ranking")
     assert response.status_code == 200
     assert response.headers["X-AirTrace-API-Version"] == "3"
 
@@ -153,7 +158,9 @@ def test_v3_national_ranking():
 
 
 def test_v3_health():
-    response = client.get("/v3/health")
+    from schemas import HealthCheckResponse
+    with patch("api.v3.routes.query_health", AsyncMock(return_value=HealthCheckResponse(status="healthy", services={}))):
+        response = client.get("/v3/health")
     assert response.status_code == 200
     assert response.headers["X-AirTrace-API-Version"] == "3"
     data = response.json()

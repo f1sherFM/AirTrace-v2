@@ -181,7 +181,7 @@ class PrivacyMiddleware(BaseHTTPMiddleware):
     async def _log_request_safely(self, request: Request):
         """Безопасное логирование запроса без координат"""
         # Получаем параметры запроса
-        query_params = dict(request.query_params)
+        query_params = {} if request.url.path == "/v3/ai/consult" else dict(request.query_params)
         
         # Удаляем координаты из параметров для логирования
         safe_params = self._filter_coordinates_from_params(query_params)
@@ -277,6 +277,9 @@ class PrivacyMiddleware(BaseHTTPMiddleware):
     async def _log_error_safely(self, request: Request, error: Exception):
         """Безопасное логирование ошибок без координат"""
         # Получаем информацию о запросе без координат
+        if request.url.path == "/v3/ai/consult":
+            self.privacy_logger.error("AI consultation failed - %s", type(error).__name__)
+            return
         safe_params = self._filter_coordinates_from_params(dict(request.query_params))
         
         # Получаем traceback без чувствительных данных

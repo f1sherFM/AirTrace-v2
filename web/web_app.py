@@ -15,7 +15,10 @@ from urllib.parse import urlencode
 
 import uvicorn
 from fastapi import FastAPI, Form, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -61,7 +64,8 @@ from application.web import (  # noqa: E402
     translate_source,
     translate_trend,
 )
-from api.v3 import router as v3_router  # noqa: E402
+from api.v3 import router_without_ai as v3_router  # noqa: E402
+from api.v3.routes import AIConsultRequest, AIConsultResponse  # noqa: E402
 from core.settings import get_cities_mapping  # noqa: E402
 
 
@@ -98,9 +102,46 @@ app.include_router(v3_router)
 async def add_charset_to_html(request: Request, call_next):
     response = await call_next(request)
     content_type = response.headers.get("content-type", "")
-    if "text/html" in content_type and "charset" not in content_type:
-        response.headers["content-type"] = "text/html; charset=utf-8"
+    if "text/html" in content_type:
+        if "charset" not in content_type:
+            response.headers["content-type"] = "text/html; charset=utf-8"
+        # Risk verdicts and private alert settings must never be replayed as current.
+        response.headers["Cache-Control"] = "no-store"
+    if request.url.path.startswith(("/v3/ai/", "/api/alerts/")):
+        response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    if request.url.path == "/v3/ai/consult":
+        # Pydantic's default error details contain the raw question input.
+        return JSONResponse(status_code=422, content={"detail": "Некорректный запрос консультации"}, headers={"Cache-Control": "no-store"})
+    return await request_validation_exception_handler(request, exc)
+
+
+async def _proxy_ai_consultation(payload: AIConsultRequest) -> AIConsultResponse:
+    try:
+        result = await air_service.get_ai_consultation(payload=payload.model_dump(mode="json"))
+        return AIConsultResponse.model_validate(result)
+    except ValidationError:
+        raise HTTPException(status_code=503, detail="Сервис консультаций недоступен") from None
+
+
+@app.post("/v3/ai/consult", response_model=AIConsultResponse)
+async def consult_ai_proxy(payload: AIConsultRequest):
+    return await _proxy_ai_consultation(payload)
+
+
+@app.get("/v3/ai/consult", response_model=AIConsultResponse)
+async def consult_ai_proxy_get(
+    city: str = Query("moscow", max_length=100),
+    q: Optional[str] = Query(None, max_length=1000),
+    refresh: bool = Query(False),
+):
+    if q is not None:
+        raise HTTPException(status_code=400, detail="Используйте POST для собственного вопроса")
+    return await _proxy_ai_consultation(AIConsultRequest(city_key=city, force_refresh=refresh))
 
 
 @app.get("/sw.js")

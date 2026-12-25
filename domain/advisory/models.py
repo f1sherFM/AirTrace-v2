@@ -20,6 +20,7 @@ class ActivityStatus(str, Enum):
     MODERATE = "moderate"     # Умеренно, с осторожностью
     CAUTION = "caution"       # Неблагоприятно, снизить нагрузку
     RESTRICTED = "restricted" # Опасно, избегать
+    UNAVAILABLE = "unavailable" # Недостаточно достоверных данных
 
 
 class ActivityAdvice(BaseModel):
@@ -38,6 +39,7 @@ class ActivityAdvice(BaseModel):
 class OverallAdvisory(BaseModel):
     """Full health & lifestyle advisory response."""
     aqi: int
+    data_available: bool = True
     aqi_category: str
     nmu_level: str
     summary: str

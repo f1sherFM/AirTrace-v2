@@ -19,9 +19,9 @@ async def get_ai_consultation(
 ) -> Dict[str, Any]:
     """Retrieve cardio telemetry for a city and generate AI consultation."""
     cities_map = get_cities_mapping()
-    norm_key = (city_key or "moscow").strip().lower()
+    norm_key = city_key.strip().lower()
     if norm_key not in cities_map:
-        norm_key = "moscow"
+        raise KeyError(f"City {city_key!r} not found in catalog")
 
     city_name = cities_map[norm_key].get("name", norm_key)
     report = await get_city_cardio_analysis(norm_key)

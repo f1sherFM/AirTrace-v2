@@ -263,7 +263,7 @@
                     <button type="button" class="map-filter-chip active px-3 py-1 rounded-lg text-xs font-medium bg-teal-500/30 text-teal-200 border border-teal-400/40 transition-all hover:bg-teal-500/40" data-filter="all">Все ({{ cities|length }})</button>
                     <button type="button" class="map-filter-chip px-3 py-1 rounded-lg text-xs font-medium bg-white/10 text-white/80 border border-white/10 transition-all hover:bg-white/20" data-filter="major">Крупные центры</button>
                     <button type="button" class="map-filter-chip px-3 py-1 rounded-lg text-xs font-medium bg-white/10 text-white/80 border border-white/10 transition-all hover:bg-white/20" data-filter="favorites">Избранное ⭐</button>
-                    <button type="button" class="map-filter-chip px-3 py-1 rounded-lg text-xs font-medium bg-white/10 text-white/80 border border-white/10 transition-all hover:bg-white/20" data-filter="attention">Внимание / НМУ ⚠️</button>
+                    <button type="button" class="map-filter-chip px-3 py-1 rounded-lg text-xs font-medium bg-white/10 text-white/80 border border-white/10 transition-all hover:bg-white/20" data-filter="attention">AQI > 50 (замеры) ⚠️</button>
                 </div>
                 
                 <div class="flex items-center gap-2">
@@ -280,15 +280,15 @@
             <!-- Map Legend -->
             <div class="flex flex-wrap items-center justify-between gap-4 pt-2 text-xs opacity-80">
                 <div class="flex items-center gap-3 flex-wrap">
-                    <span class="font-semibold text-white/90">Качество воздуха:</span>
+                    <span class="font-semibold text-white/90">Сохранённые замеры AQI:</span>
                     <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span> Хорошо (≤50)</span>
                     <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-amber-400"></span> Умеренно (51-100)</span>
                     <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-orange-500"></span> Чувств. группы (101-150)</span>
-                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-rose-500"></span> Высокий / НМУ (>150)</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-rose-500"></span> Высокий AQI (>150)</span>
                     <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-slate-400"></span> Требует замера</span>
                 </div>
                 <div class="text-[11px] opacity-60 italic">
-                    OpenStreetMap • Кликните на маркер для детального прогноза и рекомендаций
+                    Карта показывает сохранённые в браузере замеры не старше 30 минут на момент открытия. Откройте город для свежего прогноза.
                 </div>
             </div>
         </div>
@@ -339,7 +339,7 @@
 {% block extra_scripts %}
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <script id="cities-map-data" type="application/json">
-{{ cities_map_json|safe }}
+{{ cities_map_json|tojson }}
 </script>
 {% endblock %}
 {% endblock %}

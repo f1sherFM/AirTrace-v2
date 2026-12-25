@@ -2,6 +2,7 @@ from pathlib import Path
 import importlib.util
 import os
 import sys
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -34,6 +35,12 @@ def _load_web_app_module():
 
 
 web_app = _load_web_app_module()
+
+
+@pytest.fixture(autouse=True)
+def stub_ssr_health(monkeypatch):
+    """SSR smoke tests do not contact providers; health-specific tests override this."""
+    monkeypatch.setattr(web_app.air_service, "check_health", AsyncMock(return_value={"status": "healthy", "reachable": True}))
 
 
 @pytest.mark.asyncio

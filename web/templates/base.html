@@ -172,7 +172,7 @@
     <!-- PWA & Toast Notifications (AirTrace v3.3) -->
     <div id="offline-toast" class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-[200] px-4 py-2.5 rounded-2xl bg-amber-500 text-slate-950 font-semibold text-xs shadow-2xl backdrop-blur-md flex items-center gap-2">
         <i data-lucide="wifi-off" class="w-4 h-4"></i>
-        <span>Оффлайн-режим: отображаются сохранённые данные</span>
+        <span>Нет связи: обновите страницу после восстановления сети</span>
     </div>
 
     <div id="share-toast" class="hidden fixed bottom-5 right-5 z-[200] px-4 py-2.5 rounded-2xl bg-teal-400 text-slate-950 font-bold text-xs shadow-2xl backdrop-blur-md flex items-center gap-2">
@@ -180,7 +180,7 @@
         <span id="share-toast-msg">Ссылка скопирована в буфер обмена!</span>
     </div>
 
-    <script src="/static/js/airtrace_v3.js?v=3.6.1"></script>
+    <script src="/static/js/airtrace_v3.js?v=3.6.2"></script>
     <script>if(window.lucide) lucide.createIcons();</script>
     {% block extra_scripts %}{% endblock %}
 </body>

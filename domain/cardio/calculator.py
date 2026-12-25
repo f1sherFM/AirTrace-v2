@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from .models import (
@@ -24,13 +25,22 @@ def determine_thermal_zone(temp: float) -> ThermalZone:
         return ThermalZone.DEEP_FREEZE
     if temp <= -1.0:
         return ThermalZone.MILD_WINTER
-    if temp <= 4.9:
+    if temp < 5.0:
         return ThermalZone.MILD_CHILL
-    if temp <= 14.9:
+    if temp < 15.0:
         return ThermalZone.COOL_OPTIMAL
-    if temp <= 23.9:
+    if temp < 24.0:
         return ThermalZone.WARM
     return ThermalZone.HEAT
+
+
+def _thermal_risk_temperature(temp: float, apparent_temp: float) -> float:
+    """Use apparent temperature when it indicates a more adverse thermal zone."""
+    if min(temp, apparent_temp) <= -15.0:
+        return min(temp, apparent_temp)
+    if max(temp, apparent_temp) >= 24.0:
+        return max(temp, apparent_temp)
+    return min(temp, apparent_temp)
 
 
 def determine_surface_condition(
@@ -90,6 +100,15 @@ def calculate_run_score(
     Formula: 40% Air + 30% Thermal + 20% Surface + 10% Wind
     Returns: (overall_score, air_score, weather_score, score_label)
     """
+    if (
+        not all(math.isfinite(x) for x in (aqi, temp, apparent_temp, precip_mm, wind_kmh, weather_code))
+        or not 0 <= aqi <= 500
+        or precip_mm < 0
+        or wind_kmh < 0
+        or (pm25 is not None and (not math.isfinite(pm25) or pm25 < 0))
+    ):
+        raise ValueError("Invalid cardio telemetry")
+
     # 1. Air Quality Score (0..100)
     if aqi <= 25:
         air_score = 100
@@ -110,7 +129,8 @@ def calculate_run_score(
         air_score = min(air_score, 30)
 
     # 2. Thermal Comfort Score (0..100) with Siberian calibration
-    thermal_zone = determine_thermal_zone(temp)
+    risk_temp = _thermal_risk_temperature(temp, apparent_temp)
+    thermal_zone = determine_thermal_zone(risk_temp)
     if thermal_zone == ThermalZone.COOL_OPTIMAL:
         thermal_score = 100
     elif thermal_zone == ThermalZone.WARM:
@@ -125,11 +145,11 @@ def calculate_run_score(
         thermal_score = 65
     elif thermal_zone == ThermalZone.HEAT:
         # > 24°C: Thermal stress
-        penalty = min(60, int((temp - 24.0) * 5))
+        penalty = min(60, int((risk_temp - 24.0) * 5))
         thermal_score = max(20, 65 - penalty)
     else:
         # EXTREME_FREEZE (<= -24°C): Dangerous for unconditioned bronchial tract
-        penalty = min(70, int((abs(temp) - 24.0) * 6))
+        penalty = min(70, int((abs(risk_temp) - 24.0) * 6))
         thermal_score = max(10, 35 - penalty)
 
     # 3. Precipitation / Surface Score (0..100)
@@ -172,8 +192,12 @@ def calculate_run_score(
         overall_score = min(overall_score, 25)
     if thermal_zone == ThermalZone.EXTREME_FREEZE:
         overall_score = min(overall_score, 35)
-    if nmu_active:
+    if nmu_active or aqi > 150 or weather_code in (95, 96, 99):
         overall_score = min(overall_score, 35)
+    elif aqi > 100 or air_score <= 40 or wind_kmh > 35 or thermal_zone == ThermalZone.HEAT:
+        overall_score = min(overall_score, 59)
+    elif aqi > 75:
+        overall_score = min(overall_score, 69)
 
     overall_score = max(0, min(100, overall_score))
 
@@ -202,16 +226,26 @@ def generate_activity_recommendations(
 ) -> Dict[str, CardioRecommendation]:
     """Generate specific advice for Walking, Jogging, and Tempo Run."""
     recommendations: Dict[str, CardioRecommendation] = {}
+    risk_temp = _thermal_risk_temperature(temp, apparent_temp)
+    thermal_zone = determine_thermal_zone(risk_temp)
+    severe_air = aqi > 150 or nmu_active
+    air_caution = aqi > 100 or air_score <= 40
 
     # 1. WALKING (Спокойная ходьба / пешие прогулки)
     walk_status = "optimal"
     walk_label = "Отлично"
     walk_color = "#10b981"
     walk_gear: List[str] = []
-    walk_breathing: List[str] = ["Дыхание через нос комфортно и безопасно"]
+    walk_breathing: List[str] = ["Ориентируйтесь на самочувствие"]
     walk_pulse_drift = 0
 
-    if surface == SurfaceCondition.ICE:
+    if severe_air:
+        walk_status = "danger"
+        walk_label = "Не рекомендуется"
+        walk_color = "#ef4444"
+        walk_headline = "Неблагоприятное качество воздуха"
+        walk_desc = "Отложите необязательную длительную прогулку; учитывайте местные предупреждения."
+    elif surface == SurfaceCondition.ICE:
         walk_status = "caution"
         walk_label = "Осторожно (гололёд)"
         walk_color = "#f59e0b"
@@ -223,16 +257,23 @@ def generate_activity_recommendations(
         walk_label = "С осторожностью"
         walk_color = "#f97316"
         walk_headline = "Экстремальный мороз: утепляйтесь"
-        walk_desc = f"На улице {temp:.0f}°C. Ходьба полезна, но лицо и пальцы требуют плотной защиты."
+        walk_desc = f"Температура с учётом ощущения до {risk_temp:.0f}°C. Сократите пребывание на морозе."
         walk_gear.extend(["Тёплые варежки", "Шерстяной шарф или бафф до самых глаз", "Термоноски"])
         walk_breathing = ["Дышите только носом, не разговаривайте на ходу"]
-    elif aqi > 120 or nmu_active:
+    elif overall_score < 40:
+        walk_status = "danger"
+        walk_label = "Не рекомендуется"
+        walk_color = "#ef4444"
+        walk_headline = "Неблагоприятные условия"
+        walk_desc = "Отложите необязательную длительную прогулку."
+    elif air_caution or overall_score < 70 or thermal_zone == ThermalZone.HEAT:
         walk_status = "caution"
-        walk_label = "Смог (осторожно)"
+        walk_label = "С осторожностью"
         walk_color = "#f59e0b"
-        walk_headline = "Повышенное загрязнение воздуха"
-        walk_desc = "Качество воздуха снижено. Прогулка допустима в спокойном темпе, желательно в парке."
-        walk_gear.append("Респиратор FFP2 при запахе гари")
+        walk_headline = "Условия для прогулки ограничены"
+        walk_desc = "Учитывайте загрязнение, погоду и состояние дорожного покрытия; сократите нагрузку."
+        if air_caution:
+            walk_gear.append("Учитывайте местные предупреждения о загрязнении воздуха")
     else:
         walk_headline = "Отличные условия для прогулки"
         walk_desc = "Прекрасное время для пешей прогулки на свежем воздухе для здоровья и иммунитета."
@@ -246,7 +287,7 @@ def generate_activity_recommendations(
         badge_color=walk_color,
         headline=walk_headline,
         description=walk_desc,
-        max_duration_minutes=90 if walk_status == "optimal" else 45,
+        max_duration_minutes=90 if walk_status == "optimal" else (0 if walk_status == "danger" else None),
         gear_tips=walk_gear,
         breathing_tips=walk_breathing,
         pulse_drift_bpm=walk_pulse_drift,
@@ -257,7 +298,14 @@ def generate_activity_recommendations(
     jog_breathing: List[str] = ["Равномерное носовое или смешанное дыхание"]
     jog_pulse_drift = 0
 
-    if surface == SurfaceCondition.ICE:
+    if severe_air:
+        jog_status = "danger"
+        jog_label = "Не рекомендуется"
+        jog_color = "#ef4444"
+        jog_headline = "Неблагоприятное качество воздуха"
+        jog_desc = "Отложите уличную пробежку."
+        jog_max_dur = 0
+    elif surface == SurfaceCondition.ICE:
         jog_status = "danger"
         jog_label = "Не рекомендуется"
         jog_color = "#ef4444"
@@ -268,23 +316,30 @@ def generate_activity_recommendations(
         jog_status = "danger"
         jog_label = "Экстремальный мороз"
         jog_color = "#ef4444"
-        jog_headline = f"Мороз {temp:.0f}°C: риск для лёгких"
-        jog_desc = "При глубоком дыхании на бегу морозный воздух обжигает бронхи. Перенесите тренировку в тепло."
-        jog_max_dur = 25
-    elif aqi > 120 or nmu_active:
+        jog_headline = f"Мороз (до {risk_temp:.0f}°C с учётом ощущения)"
+        jog_desc = "Холод и интенсивное дыхание могут увеличивать нагрузку. Перенесите тренировку в тепло."
+        jog_max_dur = 0
+    elif overall_score < 40:
+        jog_status = "danger"
+        jog_label = "Не рекомендуется"
+        jog_color = "#ef4444"
+        jog_headline = "Неблагоприятные условия"
+        jog_desc = "Перенесите пробежку в помещение."
+        jog_max_dur = 0
+    elif air_caution or (overall_score < 60 and thermal_zone != ThermalZone.HEAT):
         jog_status = "caution"
-        jog_label = "Смог (ограничить)"
+        jog_label = "Ограничить"
         jog_color = "#f97316"
-        jog_headline = "Высокая концентрация микрочастиц"
-        jog_desc = "При повышенном легочном вентилировании частицы PM2.5 проникают глубже в кровеносную систему."
-        jog_max_dur = 30
+        jog_headline = "Неблагоприятные условия"
+        jog_desc = "Снизьте нагрузку или перенесите занятие в помещение; оцените актуальные предупреждения."
+        jog_max_dur = None
         jog_pulse_drift = 6
     elif thermal_zone == ThermalZone.DEEP_FREEZE:
         jog_status = "good"
         jog_label = "Крепкий мороз"
         jog_color = "#38bdf8"
-        jog_headline = f"Бодрящий мороз {temp:.0f}°C: рабочий бег"
-        jog_desc = "Для привыкших к сибирской зиме людей бег комфортен. Обязательно натяните бафф на нос и рот."
+        jog_headline = f"Крепкий мороз (до {risk_temp:.0f}°C с учётом ощущения)"
+        jog_desc = "Даже привыкшим к сибирской зиме стоит учитывать индивидуальную переносимость холода; защитите лицо баффом."
         jog_max_dur = 45
         jog_gear.extend(["Бафф / термомаска на шею и лицо", "Варежки вместо перчаток", "Ветрозащитные тайтсы с начесом"])
         jog_breathing = ["Вдох через бафф для согревания входящего потока"]
@@ -336,15 +391,15 @@ def generate_activity_recommendations(
         tempo_status = "danger"
         tempo_label = "Слишком холодно"
         tempo_color = "#ef4444"
-        tempo_headline = f"Мороз ({temp:.0f}°C) исключает интервалы"
-        tempo_desc = "При темповом беге дыхание становится исключительно ротовым. Прямой вдох ледяного воздуха вызовет резкий бронхоспазм."
+        tempo_headline = f"Мороз (до {risk_temp:.0f}°C с учётом ощущения): не выполняйте интервалы"
+        tempo_desc = "Интенсивное дыхание на морозе может быть неблагоприятно. Перенесите скоростную тренировку в помещение."
         tempo_max_dur = 0
-    elif aqi > 75 or nmu_active:
+    elif aqi > 75 or nmu_active or air_caution or overall_score < 40 or (overall_score < 60 and thermal_zone != ThermalZone.HEAT):
         tempo_status = "danger"
         tempo_label = "Смог (опасно)"
         tempo_color = "#ef4444"
         tempo_headline = "Высокая токсическая нагрузка"
-        tempo_desc = "При глубоком вентилировании токсины оседают в альвеолах. Высокоинтенсивный бег сегодня принесет вред, а не пользу."
+        tempo_desc = "Погодные условия или качество воздуха неблагоприятны для интенсивного бега."
         tempo_max_dur = 0
         tempo_pulse_drift = 10
     elif thermal_zone == ThermalZone.HEAT:
@@ -391,16 +446,16 @@ def analyze_city_cardio(
     nmu_active: bool = False,
 ) -> CardioAnalysisReport:
     """Complete analytical synthesis of air quality and weather telemetry into CardioReport."""
-    temp = float(weather_data.get("temperature", 0.0))
+    temp = float(weather_data["temperature"])
     apparent_temp = float(weather_data.get("apparent_temperature", temp))
-    precip_mm = float(weather_data.get("precipitation", 0.0))
-    weather_code = int(weather_data.get("weather_code", 0))
-    wind_kmh = float(weather_data.get("wind_speed", 10.0))
+    precip_mm = float(weather_data["precipitation"])
+    weather_code = int(weather_data["weather_code"])
+    wind_kmh = float(weather_data["wind_speed"])
     wind_gusts = float(weather_data.get("wind_gusts", wind_kmh * 1.3))
     pm25 = pollutants.get("pm2_5")
 
-    thermal_zone = determine_thermal_zone(temp)
-    surface, precip_type, surface_label = determine_surface_condition(weather_code, temp, precip_mm)
+    thermal_zone = determine_thermal_zone(_thermal_risk_temperature(temp, apparent_temp))
+    surface, _, surface_label = determine_surface_condition(weather_code, temp, precip_mm)
 
     overall_score, air_score, weather_score, score_label = calculate_run_score(
         aqi=current_aqi,
@@ -413,6 +468,13 @@ def analyze_city_cardio(
         pm25=pm25,
     )
 
+    # AQI can exist with only a subset of pollutant measurements. In this
+    # PM2.5-focused report, do not infer clean particulate air when it is missing.
+    if pm25 is None:
+        overall_score = min(overall_score, 39)
+        air_score = min(air_score, 40)
+        score_label = "Не рекомендуется"
+
     score_colors = {
         "Идеально": "#10b981",
         "Хорошо": "#2dd4bf",
@@ -423,8 +485,12 @@ def analyze_city_cardio(
 
     # Air quality summary
     dominant = "PM2.5" if (pm25 or 0) > 20 else ("NO2" if (pollutants.get("no2") or 0) > 30 else None)
-    if current_aqi <= 50:
-        air_summary = f"Воздух в г. {city_name} чистый (AQI {current_aqi}). Легкие и бронхи защищены от микрочастиц."
+    if pm25 is None:
+        air_summary = f"Нет данных о PM2.5 (AQI {current_aqi}); условия для активности не оценены полностью."
+    elif nmu_active or current_aqi > 150 or air_score <= 40:
+        air_summary = f"Внимание: неблагоприятные данные о качестве воздуха (AQI {current_aqi}); учитывайте местные предупреждения."
+    elif current_aqi <= 50:
+        air_summary = f"Воздух в г. {city_name} чистый (AQI {current_aqi}). Индивидуальные риски для здоровья сохраняются."
     elif current_aqi <= 100:
         air_summary = f"Качество воздуха умеренное (AQI {current_aqi}). При глубоком дыхании на бегу есть легкая нагрузка на дыхательные пути."
     else:
@@ -434,9 +500,9 @@ def analyze_city_cardio(
     if thermal_zone in (ThermalZone.MILD_WINTER, ThermalZone.DEEP_FREEZE):
         weath_summary = f"Зимняя погода: {temp:.0f}°C (ощущается как {apparent_temp:.0f}°C). Покрытие: {surface_label}."
     elif thermal_zone == ThermalZone.EXTREME_FREEZE:
-        weath_summary = f"Суровый сибирский мороз: {temp:.0f}°C. Высокий риск переохлаждения открытых участков."
+        weath_summary = f"Суровый сибирский мороз: {temp:.0f}°C (ощущается как {apparent_temp:.0f}°C). Учитывайте риск переохлаждения."
     elif thermal_zone == ThermalZone.HEAT:
-        weath_summary = f"Жаркая погода: +{temp:.0f}°C. Повышенный пульс и быстрое обезвоживание."
+        weath_summary = f"Жаркая погода: {temp:+.0f}°C (ощущается как {apparent_temp:+.0f}°C). Учитывайте риск перегрева."
     else:
         weath_summary = f"Температура: {temp:+.0f}°C (ощущается как {apparent_temp:+.0f}°C). Покрытие: {surface_label}."
 
@@ -470,26 +536,40 @@ def analyze_city_cardio(
     worst_hour_label = None
 
     for item in hourly_forecast[:24]:
-        ts = item.get("timestamp", "")
-        hour_lbl = ts[11:16] if len(ts) >= 16 else f"{len(hourly_timeline)}:00"
-        h_aqi = int(item.get("aqi", current_aqi))
-        h_temp = float(item.get("temperature", temp))
-        h_app_temp = float(item.get("apparent_temperature", h_temp))
-        h_precip = float(item.get("precipitation", 0.0))
-        h_wcode = int(item.get("weather_code", 0))
-        h_wind = float(item.get("wind_speed", wind_kmh))
+        try:
+            ts = str(item["timestamp"])
+            instant = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+            if instant.tzinfo is None:
+                continue
+            instant = instant.astimezone(timezone.utc)
+            ts = instant.isoformat()
+            hour_lbl = instant.strftime("%H:%M UTC")
+            window_label = instant.strftime("%d.%m %H:%M UTC")
+            h_aqi = int(item["aqi"])
+            h_temp = float(item["temperature"])
+            h_app_temp = float(item["apparent_temperature"])
+            h_precip = float(item["precipitation"])
+            h_wcode = int(item["weather_code"])
+            h_wind = float(item["wind_speed"])
+            h_surface, _, _ = determine_surface_condition(h_wcode, h_temp, h_precip)
+            h_pm25 = item.get("pm25")
+            h_score, h_air, h_weath, _ = calculate_run_score(
+                aqi=h_aqi,
+                temp=h_temp,
+                apparent_temp=h_app_temp,
+                precip_mm=h_precip,
+                wind_kmh=h_wind,
+                weather_code=h_wcode,
+                nmu_active=nmu_active or bool(item.get("nmu_active")),
+                pm25=h_pm25,
+            )
+        except (KeyError, TypeError, ValueError, OverflowError):
+            # Incomplete hours can never be promoted to safe windows.
+            continue
 
-        h_surface, _, _ = determine_surface_condition(h_wcode, h_temp, h_precip)
-        h_score, h_air, h_weath, _ = calculate_run_score(
-            aqi=h_aqi,
-            temp=h_temp,
-            apparent_temp=h_app_temp,
-            precip_mm=h_precip,
-            wind_kmh=h_wind,
-            weather_code=h_wcode,
-            nmu_active=nmu_active,
-        )
-
+        if h_pm25 is None:
+            # Partial forecast must not be interpreted as clean particulate air.
+            continue
         is_green = h_score >= 70 and h_surface != SurfaceCondition.ICE
         hourly_timeline.append(
             CardioHourScore(
@@ -508,15 +588,15 @@ def analyze_city_cardio(
             )
         )
 
-        if h_score > best_hour_score:
+        if is_green and h_score > best_hour_score:
             best_hour_score = h_score
-            best_hour_label = hour_lbl
+            best_hour_label = window_label
         if h_score < worst_hour_score:
             worst_hour_score = h_score
-            worst_hour_label = hour_lbl
+            worst_hour_label = window_label
 
-    best_window = f"{best_hour_label} (RunScore {best_hour_score})" if best_hour_label else "Утро"
-    worst_window = f"{worst_hour_label} (RunScore {worst_hour_score})" if worst_hour_label else "Вечерний час пик"
+    best_window = f"{best_hour_label} (RunScore {best_hour_score})" if best_hour_label else None
+    worst_window = f"{worst_hour_label} (RunScore {worst_hour_score})" if worst_hour_label else None
 
     # Gear checklist
     checklist = [
@@ -553,6 +633,7 @@ def analyze_city_cardio(
         score_label=score_label,
         score_color=score_color,
         verdict_summary=verdict,
+        pm25_available=pm25 is not None,
         air_quality_score=air_score,
         air_quality_summary=air_summary,
         dominant_pollutant=dominant,

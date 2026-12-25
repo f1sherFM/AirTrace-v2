@@ -23,7 +23,7 @@ class ForecastSummary(BaseModel):
     peak_hour: str
     peak_category: str
     average_aqi: float
-    safest_hour: str
+    safest_hour: Optional[str] = None
     trend: str
 
 

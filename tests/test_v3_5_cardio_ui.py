@@ -4,6 +4,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from web.web_app import app
+from tests.v3_ssr_fixtures import stub_v3_ssr_telemetry
+
+pytestmark = pytest.mark.usefixtures("stub_v3_ssr_telemetry")
 
 client = TestClient(app)
 
@@ -46,12 +49,10 @@ def test_running_city_spb_renders():
     assert "RunScore" in html
 
 
-def test_running_invalid_city_graceful_fallback():
-    """Verify that GET /running/nonexistent_xyz falls back gracefully without 500."""
+def test_running_invalid_city_returns_not_found():
+    """Unknown cities must not silently display another city’s cardio guidance."""
     response = client.get("/running/nonexistent_xyz")
-    assert response.status_code == 200
-    html = response.text
-    assert "RunScore" in html
+    assert response.status_code == 404
 
 
 def test_city_page_has_cardio_teaser():

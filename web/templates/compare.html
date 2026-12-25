@@ -45,7 +45,7 @@
             {% for card in compare_cards %}
             <div class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold shadow-sm transition-all" style="background-color: {{ card.series_color }}20; border-color: {{ card.series_color }}50; color: #ffffff;">
                 <span class="w-2 h-2 rounded-full" style="background-color: {{ card.series_color }};"></span>
-                <span>{{ card.city.name }} (AQI {{ card.current.aqi.value }})</span>
+                <span>{{ card.city.name }} ({% if card.is_available %}AQI {{ card.current.aqi.value }}{% else %}нет данных{% endif %})</span>
                 {% if compare_cards|length > 1 %}
                 <button type="button" class="remove-compare-city-btn ml-1 opacity-60 hover:opacity-100 hover:text-rose-300" data-key="{{ card.city_key }}" title="Удалить из сравнения">✕</button>
                 {% endif %}
@@ -65,6 +65,9 @@
     </div>
 
     <!-- Comparative System Verdict (v3.2 Feature) -->
+    {% if comparison_available_count < compare_cards|length %}
+    <p class="glass rounded-xl p-4 text-amber-200 text-sm" role="status">Проверенные данные доступны для {{ comparison_available_count }} из {{ compare_cards|length }} городов. Города без подтверждённых замеров исключены из вердикта.</p>
+    {% endif %}
     {% if comparison_verdict %}
     <div class="glass rounded-3xl p-6 md:p-8 border border-teal-400/30 relative overflow-hidden">
         <div class="flex flex-col md:flex-row md:items-center justify-between gap-6">
@@ -74,7 +77,7 @@
                     <span>Аналитический вердикт AirTrace</span>
                 </div>
                 <h3 class="text-xl md:text-2xl font-black text-white leading-tight">
-                    Лидер чистоты: г. {{ comparison_verdict.cleanest_city }}
+                    {% if comparison_verdict.tied %}Одинаковый подтверждённый AQI{% else %}Лидер чистоты: г. {{ comparison_verdict.cleanest_city }}{% endif %}
                 </h3>
                 <p class="text-sm md:text-base opacity-90 leading-relaxed">
                     {{ comparison_verdict.summary }}
@@ -88,15 +91,15 @@
             </div>
 
             <div class="panel rounded-2xl p-5 min-w-[200px] text-center flex flex-col items-center justify-center space-y-1">
-                <div class="text-xs opacity-70 uppercase tracking-wider">AQI победителя</div>
+                <div class="text-xs opacity-70 uppercase tracking-wider">{{ "Подтверждённый AQI" if comparison_verdict.tied else "Минимальный AQI" }}</div>
                 <div class="text-5xl font-black" style="color: {{ comparison_verdict.cleanest_color }}">
                     {{ comparison_verdict.cleanest_aqi }}
                 </div>
-                <div class="text-xs font-bold text-teal-200 mt-1">г. {{ comparison_verdict.cleanest_city }}</div>
+                {% if not comparison_verdict.tied %}<div class="text-xs font-bold text-teal-200 mt-1">г. {{ comparison_verdict.cleanest_city }}</div>{% endif %}
             </div>
         </div>
     </div>
-    {% endif %}
+    {% else %}<p class="glass rounded-xl p-4 text-sm" role="status">Недостаточно проверенных данных для сравнительного вердикта.</p>{% endif %}
 
     <!-- Multi-city 24-hour SVG Forecast Chart (v3.2 Feature) -->
     <div class="glass rounded-3xl p-6 md:p-8 space-y-4">
@@ -256,8 +259,9 @@
 
                 <!-- AQI Gauge Bar (Preserves Contract for Tests) -->
                 <div class="glass rounded-2xl p-4 mb-4">
-                    <div class="flex items-baseline justify-between mb-2">
-                        <div class="text-xs opacity-70 mb-1">AQI сейчас</div>
+                    <div class="text-xs opacity-70 mb-1">AQI сейчас</div>
+                    {% if card.is_available %}
+                    <div class="flex items-baseline justify-end mb-2">
                         <span class="text-xs font-semibold" style="color: {{ card.current.aqi.color }}">{{ card.current.aqi.category }}</span>
                     </div>
                     <div class="text-4xl font-black mb-2" style="color: {{ card.current.aqi.color }}">{{ card.current.aqi.value }}</div>
@@ -266,10 +270,11 @@
                     <div class="w-full bg-white/10 rounded-full h-2 overflow-hidden">
                         <div class="h-2 rounded-full transition-all" style="width: {{ [100, (card.current.aqi.value / 2)] | min }}%; background-color: {{ card.current.aqi.color }}"></div>
                     </div>
+                    {% else %}<div class="text-xl font-bold text-amber-200" data-testid="compare-aqi-unavailable">Нет проверенных данных</div>{% endif %}
                 </div>
 
                 <!-- Pollutants Snapshot -->
-                {% if card.current.pollutants %}
+                {% if card.is_available and card.current.pollutants %}
                 <div class="panel rounded-2xl p-3 mb-4 grid grid-cols-3 gap-2 text-center text-xs">
                     <div>
                         <div class="opacity-60 text-[10px]">PM2.5</div>
@@ -310,9 +315,9 @@
 
 {% block extra_scripts %}
 <script id="compare-forecast-data" type="application/json">
-{{ compare_forecast_json|safe }}
+{{ compare_forecast_json|tojson }}
 </script>
 <script id="compare-all-cities-data" type="application/json">
-{{ all_cities_json|safe }}
+{{ all_cities_json|tojson }}
 </script>
 {% endblock %}

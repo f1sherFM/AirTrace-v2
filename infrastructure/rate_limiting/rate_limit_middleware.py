@@ -48,20 +48,17 @@ V2_RESPONSE_HEADERS = {
 }
 
 
-def _load_trusted_proxy_networks() -> list[Union[ipaddress.IPv4Network, ipaddress.IPv6Network]]:
+def _load_trusted_proxy_networks(entries: Optional[list[str]] = None) -> list[Union[ipaddress.IPv4Network, ipaddress.IPv6Network]]:
     """Load trusted proxy IP/CIDR list from env for safe forwarded-header parsing."""
-    raw = os.getenv("RATE_LIMIT_TRUSTED_PROXIES", "")
+    raw = os.getenv("RATE_LIMIT_TRUSTED_PROXIES", "").split(",") if entries is None else entries
     networks: list[Union[ipaddress.IPv4Network, ipaddress.IPv6Network]] = []
 
-    for item in raw.split(","):
+    for item in raw:
         candidate = item.strip()
         if not candidate:
             continue
         try:
-            if "/" in candidate:
-                networks.append(ipaddress.ip_network(candidate, strict=False))
-            else:
-                networks.append(ipaddress.ip_network(f"{candidate}/32", strict=False))
+            networks.append(ipaddress.ip_network(candidate, strict=False))
         except ValueError:
             logger.warning("Ignoring invalid RATE_LIMIT_TRUSTED_PROXIES entry: %s", candidate)
 
@@ -88,12 +85,14 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # ✅ NEW: IP-based rate limiting configuration
         ip_rate_limit_enabled: bool = True,
         max_requests_per_ip_per_minute: int = 100,
-        ip_burst_multiplier: float = 1.5
+        ip_burst_multiplier: float = 1.5,
+        trust_forwarded_headers: Optional[bool] = None,
+        trusted_proxy_ips: Optional[list[str]] = None,
     ):
         super().__init__(app)
         self.rate_limiter = rate_limiter or RateLimiter()
         self.enabled = enabled
-        self.skip_paths = skip_paths or ["/docs", "/redoc", "/openapi.json"]
+        self.skip_paths = skip_paths if skip_paths is not None else ["/docs", "/redoc", "/openapi.json"]
         self.custom_identifier = custom_identifier
         
         # ✅ NEW: IP-based rate limiting
@@ -107,7 +106,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         self.blocked_requests = 0
         self.ip_blocked_requests = 0
         self.start_time = time.time()
-        self.trusted_proxy_networks = _load_trusted_proxy_networks()
+        self.trusted_proxy_networks = _load_trusted_proxy_networks(trusted_proxy_ips) if trust_forwarded_headers is not False else []
         
         logger.info(
             f"Rate limiting middleware initialized - "
@@ -124,7 +123,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     
     def _should_skip_path(self, path: str) -> bool:
         """Check if path should skip rate limiting"""
-        return any(skip_path in path for skip_path in self.skip_paths)
+        return any(rule and (path == rule or (rule != "/" and path.startswith(rule.rstrip("/") + "/")))
+                   for rule in self.skip_paths)
     
     def _extract_client_ip(self, request: Request) -> str:
         """Extract client IP address from request"""
@@ -136,11 +136,21 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         # Trust forwarded headers only when request comes from trusted proxy.
         forwarded_for = request.headers.get("X-Forwarded-For")
         if forwarded_for:
-            return forwarded_for.split(",")[0].strip()
-
-        real_ip = request.headers.get("X-Real-IP")
-        if real_ip:
-            return real_ip.strip()
+            # Skip only explicitly trusted hops, from the direct peer outward.
+            for hop in reversed(forwarded_for.split(",")):
+                try:
+                    candidate = str(ipaddress.ip_address(hop.strip()))
+                except ValueError:
+                    return client_host
+                if not self._is_trusted_proxy(candidate):
+                    return candidate
+        else:
+            real_ip = request.headers.get("X-Real-IP")
+            if real_ip:
+                try:
+                    return str(ipaddress.ip_address(real_ip.strip()))
+                except ValueError:
+                    return client_host
 
         return client_host
 
@@ -179,6 +189,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         headers["Content-Type"] = "application/json; charset=utf-8"
         if is_v2_endpoint:
             headers.update(V2_RESPONSE_HEADERS)
+        elif endpoint.startswith("/v3/"):
+            headers.update({"X-AirTrace-API-Version": "3", "X-AirTrace-Contract": "v3-public"})
+            if endpoint == "/v3/ai/consult":
+                headers["Cache-Control"] = "no-store"
         
         logger.warning(
             f"Rate limit exceeded - Endpoint: {endpoint}, "
@@ -275,7 +289,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         """Create HTTP 429 response for IP rate limit"""
         is_v2_endpoint = endpoint.startswith("/v2/")
         error_response = ErrorResponse(
-            code="RATE_LIMIT_EXCEEDED" if is_v2_endpoint else "IP_RATE_LIMIT_EXCEEDED",
+            code="RATE_LIMIT_EXCEEDED" if is_v2_endpoint or endpoint.startswith("/v3/") else "IP_RATE_LIMIT_EXCEEDED",
             message=f"Превышен лимит запросов с вашего IP. Попробуйте через {retry_after} секунд."
         )
         
@@ -288,6 +302,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         }
         if is_v2_endpoint:
             headers.update(V2_RESPONSE_HEADERS)
+        elif endpoint.startswith("/v3/"):
+            headers.update({"X-AirTrace-API-Version": "3", "X-AirTrace-Contract": "v3-public"})
+            if endpoint == "/v3/ai/consult":
+                headers["Cache-Control"] = "no-store"
         
         logger.warning(
             f"IP rate limit exceeded - IP: {client_ip[:10]}..., "
@@ -365,23 +383,18 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 self.blocked_requests += 1
                 return self._create_rate_limit_response(result, endpoint, policy_name)
             
-            # Process request
-            response = await call_next(request)
-            
-            # Add rate limit headers to successful responses
-            rate_limit_headers = result.to_headers()
-            for header_name, header_value in rate_limit_headers.items():
-                response.headers[header_name] = header_value
-            response.headers["X-RateLimit-Policy"] = policy_name
-            response.headers["X-RateLimit-Endpoint"] = endpoint
-            
-            return response
-            
         except Exception as e:
-            logger.error(f"Rate limiting middleware error: {e}")
-            # Continue without rate limiting on error
+            logger.error("Rate limiting middleware error: %s", type(e).__name__)
+            # Limiter failures may fail open; never re-execute the endpoint.
             return await call_next(request)
-    
+
+        response = await call_next(request)
+        for header_name, header_value in result.to_headers().items():
+            response.headers[header_name] = header_value
+        response.headers["X-RateLimit-Policy"] = policy_name
+        response.headers["X-RateLimit-Endpoint"] = endpoint
+        return response
+
     def get_stats(self) -> dict:
         """Get middleware statistics"""
         uptime = time.time() - self.start_time
@@ -421,14 +434,18 @@ class RateLimitManager:
         app: FastAPI,
         enabled: bool = True,
         skip_paths: Optional[list] = None,
-        custom_identifier: Optional[Callable[[Request], str]] = None
+        custom_identifier: Optional[Callable[[Request], str]] = None,
+        trust_forwarded_headers: Optional[bool] = None,
+        trusted_proxy_ips: Optional[list[str]] = None,
     ) -> Optional[RateLimitMiddleware]:
         """Setup rate limiting middleware for FastAPI app"""
         app.add_middleware(RateLimitMiddleware, 
                           rate_limiter=self.rate_limiter,
                           enabled=enabled,
                           skip_paths=skip_paths,
-                          custom_identifier=custom_identifier)
+                          custom_identifier=custom_identifier,
+                          trust_forwarded_headers=trust_forwarded_headers,
+                          trusted_proxy_ips=trusted_proxy_ips)
         
         self._enabled = enabled
         logger.info("Rate limiting middleware added to FastAPI app")
@@ -516,7 +533,9 @@ def setup_rate_limiting(
     app: FastAPI,
     enabled: bool = True,
     skip_paths: Optional[list] = None,
-    custom_identifier: Optional[Callable[[Request], str]] = None
+    custom_identifier: Optional[Callable[[Request], str]] = None,
+    trust_forwarded_headers: Optional[bool] = None,
+    trusted_proxy_ips: Optional[list[str]] = None,
 ) -> RateLimitManager:
     """
     Convenience function to setup rate limiting for a FastAPI app.
@@ -534,7 +553,9 @@ def setup_rate_limiting(
         app=app,
         enabled=enabled,
         skip_paths=skip_paths,
-        custom_identifier=custom_identifier
+        custom_identifier=custom_identifier,
+        trust_forwarded_headers=trust_forwarded_headers,
+        trusted_proxy_ips=trusted_proxy_ips,
     )
     
     return rate_limit_manager

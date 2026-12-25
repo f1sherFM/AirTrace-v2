@@ -12,6 +12,7 @@ airtrace_local.db
 logs
 reports
 .env
+.env.*
 node_modules
 dist
 build

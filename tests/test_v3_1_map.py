@@ -5,6 +5,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from web.web_app import app
+from tests.v3_ssr_fixtures import stub_v3_ssr_telemetry
+
+pytestmark = pytest.mark.usefixtures("stub_v3_ssr_telemetry")
 
 client = TestClient(app)
 
@@ -33,7 +36,9 @@ def test_index_page_contains_interactive_map_elements():
 
     # Reset bounds button & legend
     assert 'id="map-reset-bounds-btn"' in html
-    assert "Легенда" in html or "Качество воздуха:" in html
+    assert "Сохранённые замеры AQI:" in html
+    assert "Требует замера" in html
+    assert "не старше 30 минут" in html
 
     # Leaflet assets
     assert "leaflet" in html

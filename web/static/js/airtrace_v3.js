@@ -12,6 +12,14 @@
     /**
      * Helper to escape HTML characters to prevent XSS vulnerabilities.
      */
+    function validAqi(value) {
+        return Number.isInteger(value) && value >= 0 && value <= 500;
+    }
+
+    function safeColor(value, fallback = '#38bdf8') {
+        return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value : fallback;
+    }
+
     function escapeHtml(str) {
         if (str === null || str === undefined) return '';
         return String(str)
@@ -32,8 +40,10 @@
 
         let debounceTimer = null;
         let activeIndex = -1;
+        let searchGeneration = 0;
 
         async function fetchSearchResults(query) {
+            const generation = ++searchGeneration;
             if (!query || query.trim().length === 0) {
                 resultsBox.classList.add('hidden');
                 resultsBox.innerHTML = '';
@@ -44,7 +54,9 @@
                 const res = await fetch('/v3/cities?q=' + encodeURIComponent(query.trim()) + '&limit=8');
                 if (!res.ok) return;
                 const data = await res.json();
-                renderResults(data.cities || []);
+                if (generation === searchGeneration && input.value.trim() === query.trim()) {
+                    renderResults(data.cities || []);
+                }
             } catch (err) {
                 console.error('City search failed', err);
             }
@@ -85,6 +97,8 @@
 
         input.addEventListener('input', function (e) {
             clearTimeout(debounceTimer);
+            searchGeneration++;
+            resultsBox.classList.add('hidden');
             debounceTimer = setTimeout(() => fetchSearchResults(e.target.value), 180);
         });
 
@@ -113,6 +127,7 @@
                     items[activeIndex].click();
                 }
             } else if (e.key === 'Escape') {
+                searchGeneration++;
                 resultsBox.classList.add('hidden');
             }
         });
@@ -131,6 +146,7 @@
         // Close on click outside
         document.addEventListener('click', function (e) {
             if (!input.contains(e.target) && !resultsBox.contains(e.target)) {
+                searchGeneration++;
                 resultsBox.classList.add('hidden');
             }
         });
@@ -143,10 +159,10 @@
 
     function getFavorites() {
         try {
-            return JSON.parse(localStorage.getItem(FAVORITES_KEY)) || [
-                { key: 'moscow', name: 'Москва' },
-                { key: 'spb', name: 'Санкт-Петербург' }
-            ];
+            const raw = localStorage.getItem(FAVORITES_KEY);
+            if (raw === null) return [{ key: 'moscow', name: 'Москва' }, { key: 'spb', name: 'Санкт-Петербург' }];
+            const saved = JSON.parse(raw);
+            return Array.isArray(saved) ? saved.filter(f => f && typeof f.key === 'string' && typeof f.name === 'string') : [];
         } catch {
             return [];
         }
@@ -179,7 +195,7 @@
             html += `
                 <div class="inline-flex items-center gap-1 bg-white/10 hover:bg-white/20 border border-white/15 rounded-lg px-2.5 py-1 text-xs text-white transition-colors">
                     <a href="/city/${escapedKey}" class="hover:underline">${escapedName}</a>
-                    <button type="button" class="remove-fav-btn text-white/40 hover:text-rose-300 ml-1" data-key="${escapedKey}" title="Удалить">✕</button>
+                    <button type="button" class="remove-fav-btn text-white/40 hover:text-rose-300 ml-1" data-key="${escapeHtml(f.key)}" title="Удалить">✕</button>
                 </div>
             `;
         });
@@ -300,9 +316,13 @@
     // -------------------------------------------------------------
     function renderForecastChart() {
         const container = document.getElementById('forecast-chart-container');
-        if (!container || !window.FORECAST_DATA || window.FORECAST_DATA.length === 0) return;
+        if (!container) return;
+        const data = (Array.isArray(window.FORECAST_DATA) ? window.FORECAST_DATA : []).filter(d => d && validAqi(d.aqi));
+        if (!data.length) {
+            container.textContent = 'Проверенный прогноз недоступен';
+            return;
+        }
 
-        const data = window.FORECAST_DATA;
         const width = container.clientWidth || 700;
         const height = 220;
         const padLeft = 40;
@@ -316,7 +336,7 @@
         const maxVal = Math.max(160, Math.ceil(Math.max(...aqiValues) / 50) * 50);
 
         function getX(idx) {
-            return padLeft + (idx / (data.length - 1)) * chartW;
+            return padLeft + (idx / Math.max(data.length - 1, 1)) * chartW;
         }
 
         function getY(val) {
@@ -371,7 +391,7 @@
         for (let i = 0; i < data.length; i += step) {
             const pt = points[i];
             xLabels += `
-                <text x="${pt.x}" y="${height - 12}" fill="rgba(255,255,255,0.6)" font-size="11" text-anchor="middle">${pt.time}</text>
+                <text x="${pt.x}" y="${height - 12}" fill="rgba(255,255,255,0.6)" font-size="11" text-anchor="middle">${escapeHtml(pt.time)}</text>
                 <line x1="${pt.x}" y1="${height - padBottom}" x2="${pt.x}" y2="${height - padBottom + 4}" stroke="rgba(255,255,255,0.2)" />
             `;
         }
@@ -420,19 +440,19 @@
                 }
             });
 
-            if (closest && minDist < (chartW / (data.length - 1)) * 1.5) {
+            if (closest && minDist < (chartW / Math.max(data.length - 1, 1)) * 1.5) {
                 hoverLine.setAttribute('x1', closest.x);
                 hoverLine.setAttribute('x2', closest.x);
                 hoverLine.style.display = 'block';
 
                 tooltip.innerHTML = `
-                    <div class="font-semibold text-white mb-1">${closest.time}</div>
+                    <div class="font-semibold text-white mb-1">${escapeHtml(closest.time)}</div>
                     <div class="flex items-center gap-2 mb-1">
                         <span class="w-2.5 h-2.5 rounded-full" style="background:${getAqiColor(closest.aqi)}"></span>
                         <span class="text-sm font-bold text-white">AQI ${closest.aqi}</span>
-                        <span class="text-white/70">(${closest.cat})</span>
+                        <span class="text-white/70">(${escapeHtml(closest.cat)})</span>
                     </div>
-                    <div class="text-white/60">PM2.5: ${closest.pm25 !== null ? closest.pm25 + ' мкг/м³' : '--'}</div>
+                    <div class="text-white/60">PM2.5: ${Number.isFinite(closest.pm25) ? closest.pm25 + ' мкг/м³' : '--'}</div>
                 `;
 
                 const toolX = (closest.x / width) * rect.width;
@@ -491,7 +511,7 @@
             bars += `
                 <line x1="${x}" y1="${yMin}" x2="${x}" y2="${yMax}" stroke="rgba(56, 189, 248, 0.4)" stroke-width="4" stroke-linecap="round" />
                 <circle cx="${x}" cy="${getY(d.aqi_avg || d.aqi)}" r="4.5" fill="#38BDF8" />
-                <text x="${x}" y="${height - 12}" fill="rgba(255,255,255,0.6)" font-size="10" text-anchor="middle">${d.label}</text>
+                <text x="${x}" y="${height - 12}" fill="rgba(255,255,255,0.6)" font-size="10" text-anchor="middle">${escapeHtml(d.label)}</text>
             `;
         });
 
@@ -508,48 +528,42 @@
     // -------------------------------------------------------------
     // 5. Client-side Visited Cities Storage & Catalog Card Hydration
     // -------------------------------------------------------------
+    const VISIT_MAX_AGE_MS = 30 * 60 * 1000;
+    const VISIT_KEY = 'airtrace_city_visits';
+
+    function getVerifiedVisits(now = Date.now()) {
+        try {
+            const saved = JSON.parse(localStorage.getItem(VISIT_KEY) || '{}');
+            if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return {};
+            const entries = Object.entries(saved).filter(([key, item]) =>
+                /^[a-z0-9_-]+$/.test(key) && item && validAqi(item.aqi) &&
+                Number.isFinite(item.measuredAt) && item.measuredAt <= now + 5 * 60 * 1000 &&
+                now - item.measuredAt <= VISIT_MAX_AGE_MS);
+            return Object.fromEntries(entries.sort((a, b) => b[1].measuredAt - a[1].measuredAt).slice(0, 50));
+        } catch {
+            return {};
+        }
+    }
+
     function saveCurrentCityVisit() {
         const meta = document.getElementById('city-meta');
         if (!meta) return;
         const key = meta.dataset.cityKey;
-        if (!key) return;
-        const aqi = parseInt(meta.dataset.aqi, 10);
-        if (isNaN(aqi)) return;
-        const category = meta.dataset.category || 'Хорошо';
-        const color = meta.dataset.color || '#10b981';
-        const name = meta.dataset.cityName || key;
-        const now = new Date();
-        const timeStr = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        const nowMs = Date.now();
-        const MAX_AGE_MS = 24 * 60 * 60 * 1000; // 24 hours
-        const MAX_ENTRIES = 50;
-
+        if (!key || !/^[a-z0-9_-]+$/.test(key)) return;
+        const aqi = Number(meta.dataset.aqi);
+        const measuredAt = Date.parse(meta.dataset.measuredAt);
+        const now = Date.now();
+        if (!validAqi(aqi) || !Number.isFinite(measuredAt) || measuredAt > now + 5 * 60 * 1000 || now - measuredAt > VISIT_MAX_AGE_MS) return;
+        const visits = getVerifiedVisits(now);
+        visits[key] = {
+            aqi,
+            category: meta.dataset.category || '',
+            color: safeColor(meta.dataset.color),
+            measuredAt
+        };
         try {
-            const raw = localStorage.getItem('airtrace_city_visits');
-            let visits = raw ? JSON.parse(raw) : {};
-            if (typeof visits !== 'object' || visits === null || Array.isArray(visits)) {
-                visits = {};
-            }
-
-            // Evict visits older than 24h
-            const filteredEntries = Object.entries(visits).filter(([_, item]) => {
-                return item && typeof item === 'object' && (nowMs - (item.timestamp || 0) < MAX_AGE_MS);
-            });
-
-            // Evict oldest if exceeding max entries limit
-            filteredEntries.sort((a, b) => (b[1].timestamp || 0) - (a[1].timestamp || 0));
-            const trimmed = Object.fromEntries(filteredEntries.slice(0, MAX_ENTRIES - 1));
-
-            trimmed[key] = {
-                key: key,
-                name: name,
-                aqi: aqi,
-                category: category,
-                color: color,
-                time: timeStr,
-                timestamp: nowMs
-            };
-            localStorage.setItem('airtrace_city_visits', JSON.stringify(trimmed));
+            const trimmed = Object.fromEntries(Object.entries(visits).sort((a, b) => b[1].measuredAt - a[1].measuredAt).slice(0, 50));
+            localStorage.setItem(VISIT_KEY, JSON.stringify(trimmed));
         } catch (e) {
             console.error('Failed to save city visit', e);
         }
@@ -559,13 +573,7 @@
         const cards = document.querySelectorAll('.city-catalog-card');
         if (!cards || cards.length === 0) return;
 
-        let visits = {};
-        try {
-            const raw = localStorage.getItem('airtrace_city_visits');
-            if (raw) visits = JSON.parse(raw);
-        } catch (e) {
-            return;
-        }
+        const visits = getVerifiedVisits();
 
         cards.forEach(function (card) {
             const key = card.dataset.cityKey;
@@ -573,16 +581,16 @@
             if (visit && visit.aqi !== undefined) {
                 const statusSlot = card.querySelector('.city-status-slot');
                 const aqiSlot = card.querySelector('.city-aqi-badge-slot');
-                const escapedColor = escapeHtml(visit.color || '#10b981');
-                const escapedCategory = escapeHtml(visit.category || 'Хорошо');
-                const escapedTime = escapeHtml(visit.time || '');
-                const safeAqi = parseInt(visit.aqi, 10) || 0;
+                const escapedColor = safeColor(visit.color);
+                const escapedCategory = escapeHtml(visit.category || '');
+                const escapedTime = escapeHtml(new Date(visit.measuredAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+                const safeAqi = visit.aqi;
 
                 if (statusSlot) {
                     statusSlot.innerHTML = `
                         <span class="text-[11px] px-2 py-0.5 rounded-md font-medium flex items-center gap-1.5 w-fit shadow-sm" style="background-color: ${escapedColor}25; border: 1px solid ${escapedColor}55; color: #ffffff;">
                             <span class="w-1.5 h-1.5 rounded-full" style="background-color: ${escapedColor}"></span>
-                            <span>AQI ${safeAqi} • ${escapedCategory} (${escapedTime})</span>
+                            <span>AQI ${safeAqi} • ${escapedCategory} (сохранённый замер ${escapedTime})</span>
                         </span>
                     `;
                 }
@@ -707,7 +715,7 @@
                 minZoom: 2,
                 maxZoom: 14,
                 zoomControl: true,
-                attributionControl: false
+                attributionControl: true
             });
 
             L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -746,11 +754,7 @@
             mapMarkerLayer.clearLayers();
 
             const favs = getFavorites();
-            let visits = {};
-            try {
-                const raw = localStorage.getItem('airtrace_city_visits');
-                if (raw) visits = JSON.parse(raw);
-            } catch (e) {}
+            const visits = getVerifiedVisits();
 
             cities.forEach(city => {
                 const isFav = favs.some(f => f.key === city.key);
@@ -771,19 +775,19 @@
                 if (visit && visit.aqi !== undefined) {
                     hasRealReading = true;
                     const rawColor = visit.color || (visit.aqi <= 50 ? '#10b981' : visit.aqi <= 100 ? '#f59e0b' : visit.aqi <= 150 ? '#f97316' : '#ef4444');
-                    color = /^#[0-9a-fA-F]{3,8}$/.test(rawColor) ? rawColor : '#38bdf8';
+                    color = safeColor(rawColor);
                     displayAqi = String(visit.aqi);
                     category = visit.category || 'Замер выполнен';
                 }
 
-                const safeColor = escapeHtml(color);
+                const markerColor = safeColor(color);
                 const markerSize = hasRealReading ? 32 : (city.is_major ? 26 : 20);
-                const pulseRing = city.is_major ? `<div class="pulse-ring" style="border: 2px solid ${safeColor};"></div>` : '';
+                const pulseRing = city.is_major ? `<div class="pulse-ring" style="border: 2px solid ${markerColor};"></div>` : '';
 
                 const iconHtml = `
                     <div class="map-marker-pin relative flex items-center justify-center cursor-pointer select-none" style="width: ${markerSize}px; height: ${markerSize}px;">
                         ${pulseRing}
-                        <div class="w-full h-full rounded-full flex items-center justify-center font-black shadow-lg text-white text-[11px] border border-white/30" style="background-color: ${safeColor};">
+                        <div class="w-full h-full rounded-full flex items-center justify-center font-black shadow-lg text-white text-[11px] border border-white/30" style="background-color: ${markerColor};">
                             ${displayAqi}
                         </div>
                     </div>
@@ -803,7 +807,7 @@
                 const escapedCategory = escapeHtml(category);
 
                 const statusBadge = hasRealReading
-                    ? `<span class="text-xs px-2 py-0.5 rounded-full font-bold" style="background-color: ${safeColor}25; color: ${safeColor}; border: 1px solid ${safeColor}55;">AQI ${displayAqi} • ${escapedCategory}</span>`
+                    ? `<span class="text-xs px-2 py-0.5 rounded-full font-bold" style="background-color: ${markerColor}25; color: ${markerColor}; border: 1px solid ${markerColor}55;">AQI ${displayAqi} • ${escapedCategory} (сохранённый замер ${escapeHtml(new Date(visit.measuredAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))})</span>`
                     : `<span class="text-[11px] px-2 py-0.5 rounded-full bg-white/10 text-white/60 border border-white/10">Требует замера</span>`;
 
                 const popupContent = `
@@ -917,8 +921,19 @@
         });
         maxAqi = Math.ceil((maxAqi + 15) / 50) * 50;
 
-        const numPoints = maxLenSeries.points.length;
-        const getX = (idx) => padLeft + (idx / Math.max(numPoints - 1, 1)) * (width - padLeft - padRight);
+        const timestampLabels = new Map();
+        seriesData.forEach(s => (s.points || []).forEach(p => {
+            const time = Date.parse(p.timestamp);
+            if (Number.isFinite(time)) timestampLabels.set(time, p.time || '');
+        }));
+        const timestamps = [...timestampLabels.keys()].sort((a, b) => a - b);
+        if (!timestamps.length) {
+            chartContainer.textContent = 'Проверенный прогноз недоступен';
+            return;
+        }
+        const firstTimestamp = timestamps[0];
+        const lastTimestamp = timestamps[timestamps.length - 1];
+        const getX = (timestamp) => padLeft + ((timestamp - firstTimestamp) / Math.max(lastTimestamp - firstTimestamp, 1)) * (width - padLeft - padRight);
         const getY = (val) => padTop + (height - padTop - padBottom) * (1 - (val / maxAqi));
 
         let svgHtml = `
@@ -942,34 +957,40 @@
         seriesData.forEach(s => {
             if (!s.points || s.points.length === 0) return;
             let pathD = '';
-            s.points.forEach((p, i) => {
-                const x = getX(i);
+            let priorTimestamp = null;
+            s.points.forEach(p => {
+                const timestamp = Date.parse(p.timestamp);
+                if (!Number.isFinite(timestamp) || !validAqi(p.aqi)) return;
+                const x = getX(timestamp);
                 const y = getY(p.aqi);
-                if (i === 0) pathD += `M ${x} ${y}`;
-                else pathD += ` L ${x} ${y}`;
+                const connected = priorTimestamp !== null && timestamp - priorTimestamp === 3600000;
+                pathD += ` ${connected ? 'L' : 'M'} ${x} ${y}`;
+                priorTimestamp = timestamp;
             });
 
             svgHtml += `
-                <path d="${pathD}" fill="none" stroke="${s.color}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.9" />
+                <path d="${pathD}" fill="none" stroke="${safeColor(s.color)}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.9" />
             `;
 
             // Draw points
             s.points.forEach((p, i) => {
                 if (i % 3 === 0 || i === s.points.length - 1) {
-                    const x = getX(i);
+                    const timestamp = Date.parse(p.timestamp);
+                    if (!Number.isFinite(timestamp) || !validAqi(p.aqi)) return;
+                    const x = getX(timestamp);
                     const y = getY(p.aqi);
                     svgHtml += `
-                        <circle cx="${x}" cy="${y}" r="3.5" fill="${s.color}" stroke="#0b1220" stroke-width="1.5" />
+                        <circle cx="${x}" cy="${y}" r="3.5" fill="${safeColor(s.color)}" stroke="#0b1220" stroke-width="1.5" />
                     `;
                 }
             });
         });
 
         // X-axis Time Labels
-        maxLenSeries.points.forEach((p, i) => {
-            if (i % 3 === 0 || i === maxLenSeries.points.length - 1) {
-                const x = getX(i);
-                const timeLabel = p.time || `${i}:00`;
+        timestamps.forEach((timestamp, i) => {
+            if (i % 3 === 0 || i === timestamps.length - 1) {
+                const x = getX(timestamp);
+                const timeLabel = escapeHtml(timestampLabels.get(timestamp));
                 svgHtml += `
                     <text x="${x}" y="${height - 12}" font-size="10" fill="rgba(255,255,255,0.5)" text-anchor="middle">${timeLabel}</text>
                 `;
@@ -1033,7 +1054,7 @@
                     const escapedName = escapeHtml(c.name);
                     const escapedRegion = escapeHtml(c.region || '');
                     html += `
-                        <button type="button" class="compare-suggest-item w-full text-left px-4 py-2 hover:bg-white/15 focus:bg-white/20 focus:outline-none cursor-pointer flex items-center justify-between transition-colors border-b border-white/5 last:border-0" data-key="${c.key}">
+                        <button type="button" class="compare-suggest-item w-full text-left px-4 py-2 hover:bg-white/15 focus:bg-white/20 focus:outline-none cursor-pointer flex items-center justify-between transition-colors border-b border-white/5 last:border-0" data-key="${escapeHtml(c.key)}">
                             <div>
                                 <span class="text-xs font-semibold text-white block">${escapedName}</span>
                                 <span class="text-[10px] text-white/50 block">${escapedRegion}</span>
@@ -1342,37 +1363,12 @@
         const quotaBadge = document.getElementById('ai-quota-badge');
         const presetBtns = container.querySelectorAll('.ai-preset-btn');
 
-        const BROWSER_DAILY_LIMIT = 10;
-        const todayStr = new Date().toISOString().slice(0, 10);
-        const storageKey = 'airtrace_ai_limit_' + todayStr;
+        let pendingConsult = false;
 
-        function getBrowserUsage() {
-            try {
-                const count = parseInt(localStorage.getItem(storageKey) || '0', 10);
-                return isNaN(count) ? 0 : count;
-            } catch (e) {
-                return 0;
-            }
-        }
-
-        function incrementBrowserUsage() {
-            try {
-                const current = getBrowserUsage();
-                localStorage.setItem(storageKey, String(current + 1));
-                updateQuotaDisplay();
-            } catch (e) {}
-        }
-
-        function updateQuotaDisplay() {
+        function updateQuotaDisplay(remaining) {
             if (!quotaBadge) return;
-            const used = getBrowserUsage();
-            const left = Math.max(0, BROWSER_DAILY_LIMIT - used);
-            quotaBadge.textContent = left + ' из ' + BROWSER_DAILY_LIMIT + ' сегодня';
-            if (left === 0) {
-                quotaBadge.className = 'px-2.5 py-1 rounded-lg bg-rose-500/20 font-bold text-rose-300 border border-rose-500/30';
-            } else {
-                quotaBadge.className = 'px-2.5 py-1 rounded-lg bg-white/10 font-bold text-emerald-300 border border-white/10';
-            }
+            quotaBadge.textContent = Number.isInteger(remaining) && remaining >= 0 ?
+                `Осталось в сервисе: ${remaining}` : 'Проверяется сервером';
         }
 
         function renderMarkdown(rawText) {
@@ -1419,17 +1415,16 @@
         }
 
         async function triggerAiConsult(questionText) {
-            const used = getBrowserUsage();
-            if (used >= BROWSER_DAILY_LIMIT) {
+            if (pendingConsult) return;
+            if (questionText && questionText.length > 1000) {
                 if (responseBox && responseText) {
+                    responseText.textContent = 'Вопрос должен содержать не более 1000 символов.';
                     responseBox.classList.remove('hidden');
-                    if (loadingBox) loadingBox.classList.add('hidden');
-                    responseText.innerHTML = '<div class="p-3 rounded-xl bg-amber-500/15 border border-amber-400/30 text-amber-200">Дневной лимит запросов к AI-Консультанту исчерпан (10 из 10 на сегодня). Доступ возобновится завтра!</div>';
-                    if (responseMeta) responseMeta.textContent = 'Дневной лимит';
                 }
                 return;
             }
-
+            pendingConsult = true;
+            presetBtns.forEach(btn => { btn.disabled = true; });
             if (loadingBox) loadingBox.classList.remove('hidden');
             if (responseBox) responseBox.classList.add('hidden');
             if (submitBtn) submitBtn.disabled = true;
@@ -1441,18 +1436,27 @@
                     body: JSON.stringify({
                         city_key: cityKey,
                         question: questionText || null,
-                        force_refresh: true
+                        force_refresh: false
                     })
                 });
 
                 if (!res.ok) {
-                    throw new Error('HTTP ' + res.status);
+                    if (res.status === 429) updateQuotaDisplay(0);
+                    const message = res.status === 429 ? 'Лимит сервиса исчерпан. Попробуйте позже.' :
+                        res.status === 503 ? 'Проверенные данные или сервис сейчас недоступны.' :
+                        'Не удалось получить консультацию. Проверьте вопрос и повторите позже.';
+                    if (responseBox && responseText) {
+                        responseText.textContent = message;
+                        responseBox.classList.remove('hidden');
+                    }
+                    return;
                 }
 
                 const data = await res.json();
-                incrementBrowserUsage();
+                updateQuotaDisplay(data.remaining_daily);
 
                 if (responseBox && responseText) {
+                    if (data.city_key !== cityKey) throw new Error('City mismatch');
                     responseText.innerHTML = renderMarkdown(data.verdict || '');
                     if (responseModel) responseModel.textContent = data.model || 'AirTrace AI';
                     if (responseMeta) {
@@ -1468,6 +1472,8 @@
                     responseBox.classList.remove('hidden');
                 }
             } finally {
+                pendingConsult = false;
+                presetBtns.forEach(btn => { btn.disabled = false; });
                 if (loadingBox) loadingBox.classList.add('hidden');
                 if (submitBtn) submitBtn.disabled = false;
                 if (window.lucide && typeof window.lucide.createIcons === 'function') {
@@ -1492,7 +1498,7 @@
             });
         }
 
-        updateQuotaDisplay();
+        updateQuotaDisplay(null);
     }
 
     if (document.readyState === 'loading') {

@@ -3,121 +3,102 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any
+
+from fastapi import HTTPException
 
 from core.settings import get_cities_mapping
-from domain.cardio import (
-    CardioAnalysisReport,
-    analyze_city_cardio,
-)
+from domain.cardio import CardioAnalysisReport, analyze_city_cardio
 from infrastructure.integrations.open_meteo_weather import open_meteo_weather_service
-from application.queries.readonly import (
-    query_current_air_quality,
-    query_forecast_air_quality,
-)
+from application.queries.data_quality import as_utc, finite_number, is_verified_air_quality
+from application.queries.readonly import query_current_air_quality, query_forecast_air_quality
+from utils import MOSCOW_TZ
 
 logger = logging.getLogger(__name__)
 
 
+def _valid_weather(data: Any, *, current: bool) -> bool:
+    if not isinstance(data, dict):
+        return False
+    fields = ("temperature", "apparent_temperature", "precipitation", "weather_code", "wind_speed")
+    if current:
+        fields += ("wind_gusts",)
+    if not all(finite_number(data.get(field)) for field in fields):
+        return False
+    if any(data[field] < 0 for field in fields if field in ("precipitation", "wind_speed", "wind_gusts", "weather_code")):
+        return False
+    return int(data["weather_code"]) == data["weather_code"] and data["weather_code"] <= 99
+
+
 async def get_city_cardio_analysis(city_key: str) -> CardioAnalysisReport:
-    """Fetch air and weather telemetry, then build comprehensive CardioAnalysisReport."""
+    """Fetch verified telemetry and join air/weather forecasts by absolute time."""
     cities = get_cities_mapping()
     norm_key = city_key.strip().lower()
     if norm_key not in cities:
         raise KeyError(f"City '{city_key}' not found in catalog")
-
     city = cities[norm_key]
     lat = float(city["lat"])
     lon = float(city["lon"])
-    city_name = city["name"]
-    region = city.get("region")
 
-    # Fetch air quality, air forecast, and weather telemetry concurrently
-    current_air_res, forecast_air_res, weather_res = await asyncio.gather(
+    # The legacy air API begins at the Moscow calendar day's midnight. Fetch
+    # two days, then retain only the upcoming matched 24 UTC hours below.
+    current_air, forecast_air, weather = await asyncio.gather(
         query_current_air_quality(lat=lat, lon=lon),
-        query_forecast_air_quality(lat=lat, lon=lon, hours=24),
+        query_forecast_air_quality(lat=lat, lon=lon, hours=48),
         open_meteo_weather_service.get_weather(lat=lat, lon=lon),
         return_exceptions=True,
     )
+    now = datetime.now(timezone.utc)
+    if not is_verified_air_quality(current_air, now=now):
+        raise HTTPException(503, "Проверенные текущие данные о воздухе недоступны")
+    if not isinstance(weather, dict):
+        raise HTTPException(503, "Проверенные текущие данные о погоде недоступны")
+    weather_data = weather.get("current")
+    current_at = as_utc(weather_data.get("timestamp")) if isinstance(weather_data, dict) else None
+    if (not _valid_weather(weather_data, current=True) or current_at is None
+            or not now - timedelta(hours=1) <= current_at <= now + timedelta(minutes=15)):
+        raise HTTPException(503, "Проверенные текущие данные о погоде недоступны")
 
-    # 1. Handle current air quality
-    current_aqi = 35
-    pollutants: Dict[str, Any] = {}
-    nmu_active = False
-    if not isinstance(current_air_res, Exception) and current_air_res is not None:
-        try:
-            air_dump = current_air_res.model_dump(mode="json")
-            aqi_obj = air_dump.get("aqi", {})
-            current_aqi = int(aqi_obj.get("value", 35))
-            pollutants = air_dump.get("pollutants", {})
-            nmu_risk = air_dump.get("nmu_risk")
-            if nmu_risk and str(nmu_risk).lower() in ("high", "alert", "critical", "active"):
-                nmu_active = True
-        except Exception as exc:
-            logger.debug("Failed to extract air metrics for %s: %s", city_key, exc)
+    first_hour = now.replace(minute=0, second=0, microsecond=0)
+    end_hour = first_hour + timedelta(hours=24)
+    hourly_weather = {}
+    for item in weather.get("hourly", []):
+        if not _valid_weather(item, current=False):
+            continue
+        instant = as_utc(item.get("timestamp"))
+        if instant is not None and first_hour <= instant < end_hour:
+            hourly_weather[instant] = item
 
-    # 2. Handle weather
-    weather_data: Dict[str, Any] = {}
-    weather_hourly: List[Dict[str, Any]] = []
-    if not isinstance(weather_res, Exception) and isinstance(weather_res, dict):
-        weather_data = weather_res.get("current", {})
-        weather_hourly = weather_res.get("hourly", [])
-    else:
-        weather_data = {
-            "temperature": 5.0,
-            "apparent_temperature": 4.0,
-            "precipitation": 0.0,
-            "weather_code": 0,
-            "wind_speed": 10.0,
-            "wind_gusts": 15.0,
-        }
-
-    # 3. Synchronize hourly forecast combining air + weather
-    hourly_forecast: List[Dict[str, Any]] = []
-    air_items: List[Dict[str, Any]] = []
-    if not isinstance(forecast_air_res, Exception) and isinstance(forecast_air_res, list):
-        for item in forecast_air_res:
-            try:
-                air_items.append(item.model_dump(mode="json"))
-            except Exception:
-                pass
-
-    limit_hours = min(24, max(len(air_items), len(weather_hourly)))
-    for i in range(limit_hours):
-        air_item = air_items[i] if i < len(air_items) else {}
-        weath_item = weather_hourly[i] if i < len(weather_hourly) else {}
-
-        ts = air_item.get("timestamp") or weath_item.get("timestamp") or f"{i:02d}:00"
-        h_aqi = air_item.get("aqi", {}).get("value", current_aqi) if isinstance(air_item.get("aqi"), dict) else current_aqi
-        h_temp = weath_item.get("temperature", weather_data.get("temperature", 5.0))
-        h_app_temp = weath_item.get("apparent_temperature", h_temp)
-        h_precip = weath_item.get("precipitation", 0.0)
-        h_wcode = weath_item.get("weather_code", 0)
-        h_wind = weath_item.get("wind_speed", weather_data.get("wind_speed", 10.0))
-
-        hourly_forecast.append(
-            {
-                "timestamp": str(ts),
-                "aqi": int(h_aqi),
-                "temperature": float(h_temp),
-                "apparent_temperature": float(h_app_temp),
-                "precipitation": float(h_precip),
-                "weather_code": int(h_wcode),
-                "wind_speed": float(h_wind),
+    matched = {}
+    if isinstance(forecast_air, list):
+        for item in forecast_air:
+            if not is_verified_air_quality(item, forecast=True, now=now):
+                continue
+            instant = as_utc(item.timestamp, naive_timezone=MOSCOW_TZ)
+            if instant not in hourly_weather:
+                continue
+            weather_item = hourly_weather[instant]
+            matched[instant] = {
+                "timestamp": instant.isoformat(),
+                "aqi": item.aqi.value,
+                "pm25": item.pollutants.pm2_5,
+                "temperature": weather_item["temperature"],
+                "apparent_temperature": weather_item["apparent_temperature"],
+                "precipitation": weather_item["precipitation"],
+                "weather_code": weather_item["weather_code"],
+                "wind_speed": weather_item["wind_speed"],
+                "nmu_active": str(item.nmu_risk).lower() in ("medium", "high", "alert", "critical", "active"),
             }
-        )
-
-    # 4. Generate domain analysis report
-    report = analyze_city_cardio(
+    hourly_forecast = [matched[key] for key in sorted(matched)]
+    return analyze_city_cardio(
         city_key=norm_key,
-        city_name=city_name,
-        region=region,
-        current_aqi=current_aqi,
-        pollutants=pollutants,
+        city_name=city["name"],
+        region=city.get("region"),
+        current_aqi=current_air.aqi.value,
+        pollutants=current_air.pollutants.model_dump(),
         weather_data=weather_data,
         hourly_forecast=hourly_forecast,
-        nmu_active=nmu_active,
+        nmu_active=str(current_air.nmu_risk).lower() in ("medium", "high", "alert", "critical", "active"),
     )
-
-    return report

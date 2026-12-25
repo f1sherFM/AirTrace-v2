@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
+from datetime import datetime, timedelta, timezone
+from math import isfinite
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -22,12 +23,15 @@ class OpenMeteoWeatherService:
 
     def __init__(self, base_url: str = "https://api.open-meteo.com/v1/forecast"):
         self.base_url = base_url
-        self.client = create_external_async_client(
+        self.client = self._new_client()
+
+    @staticmethod
+    def _new_client():
+        return create_external_async_client(
             max_connections=10,
             max_keepalive_connections=5,
             connect_timeout=6.0,
             read_timeout=15.0,
-            trust_env=True,
         )
 
     def _cache_key(self, lat: float, lon: float) -> str:
@@ -48,93 +52,74 @@ class OpenMeteoWeatherService:
             "current": "temperature_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,wind_gusts_10m,relative_humidity_2m",
             "hourly": "temperature_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m,relative_humidity_2m",
             "forecast_days": 2,
-            "timezone": "auto",
+            "timezone": "GMT",
         }
 
         try:
+            if self.client.is_closed:
+                self.client = self._new_client()
             resp = await self.client.get(self.base_url, params=params)
             resp.raise_for_status()
             raw = resp.json()
             processed = self._process_weather_payload(raw)
             _WEATHER_CACHE[key] = (now, processed)
             return processed
-        except Exception as exc:
-            logger.warning("Primary client failed to fetch weather from Open-Meteo: %s. Retrying directly with trust_env=True...", exc)
-            try:
-                async with httpx.AsyncClient(trust_env=True, timeout=httpx.Timeout(10.0, connect=5.0)) as direct_client:
-                    resp = await direct_client.get(self.base_url, params=params)
-                    resp.raise_for_status()
-                    raw = resp.json()
-                    processed = self._process_weather_payload(raw)
-                    _WEATHER_CACHE[key] = (now, processed)
-                    return processed
-            except Exception as direct_exc:
-                logger.warning("Direct client also failed: %s. Using seasonal fallback.", direct_exc)
-                return self._fallback_weather(lat, lon)
+        except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
+            # Never substitute typical seasonal weather for observed conditions.
+            logger.warning("Open-Meteo weather unavailable (%s)", type(exc).__name__)
+            raise
+
+    @staticmethod
+    def _time_utc(value: Any) -> datetime:
+        timestamp = datetime.fromisoformat(value)
+        return timestamp.replace(tzinfo=timezone.utc) if timestamp.tzinfo is None else timestamp.astimezone(timezone.utc)
+
+    @staticmethod
+    def _validated_item(raw: Dict[str, Any], *, current: bool) -> Dict[str, Any]:
+        fields = {
+            "temperature": "temperature_2m", "apparent_temperature": "apparent_temperature",
+            "precipitation": "precipitation", "weather_code": "weather_code",
+            "wind_speed": "wind_speed_10m",
+        }
+        if current:
+            fields["wind_gusts"] = "wind_gusts_10m"
+        item = {}
+        for name, key in fields.items():
+            value = raw.get(key)
+            if not isinstance(value, (int, float)) or isinstance(value, bool) or not isfinite(value):
+                raise ValueError(f"Missing or invalid Open-Meteo field: {key}")
+            if name in ("precipitation", "wind_speed", "wind_gusts", "weather_code") and value < 0:
+                raise ValueError(f"Invalid Open-Meteo field: {key}")
+            if name == "weather_code" and (int(value) != value or value > 99):
+                raise ValueError("Invalid Open-Meteo weather code")
+            item[name] = value
+        return item
 
     def _process_weather_payload(self, raw: Dict[str, Any]) -> Dict[str, Any]:
         current_data = raw.get("current", {})
         hourly_data = raw.get("hourly", {})
         times = hourly_data.get("time", [])
-
-        hourly_items: List[Dict[str, Any]] = []
-        for i in range(min(len(times), 24)):
-            hourly_items.append(
-                {
-                    "timestamp": times[i],
-                    "temperature": hourly_data.get("temperature_2m", [0.0])[i],
-                    "apparent_temperature": hourly_data.get("apparent_temperature", [0.0])[i],
-                    "precipitation": hourly_data.get("precipitation", [0.0])[i],
-                    "weather_code": hourly_data.get("weather_code", [0])[i],
-                    "wind_speed": hourly_data.get("wind_speed_10m", [10.0])[i],
-                    "humidity": hourly_data.get("relative_humidity_2m", [60])[i],
-                }
-            )
-
-        return {
-            "current": {
-                "temperature": current_data.get("temperature_2m", 0.0),
-                "apparent_temperature": current_data.get("apparent_temperature", current_data.get("temperature_2m", 0.0)),
-                "precipitation": current_data.get("precipitation", 0.0),
-                "weather_code": current_data.get("weather_code", 0),
-                "wind_speed": current_data.get("wind_speed_10m", 10.0),
-                "wind_gusts": current_data.get("wind_gusts_10m", 15.0),
-                "humidity": current_data.get("relative_humidity_2m", 60),
-            },
-            "hourly": hourly_items,
-        }
-
-    def _fallback_weather(self, lat: float = 55.75, lon: float = 37.61) -> Dict[str, Any]:
-        """Realistic geographical & seasonal estimation if all network requests fail."""
-        if lat >= 60.0 or lon >= 90.0:  # Far North / Yakutia / East Siberia
-            base_t = -16.0
-            app_t = -22.0
-            w_code = 71
-        elif lon >= 60.0:  # West & Central Siberia / Urals (Novosibirsk, Omsk, Krasnoyarsk)
-            base_t = -7.0
-            app_t = -12.0
-            w_code = 71
-        elif lat <= 45.0:  # South / Krasnodar / Sochi
-            base_t = 12.0
-            app_t = 11.0
-            w_code = 1
-        else:  # Central European Russia (Moscow, SPb, Kazan)
-            base_t = 2.0
-            app_t = -1.0
-            w_code = 3
-
-        return {
-            "current": {
-                "temperature": base_t,
-                "apparent_temperature": app_t,
-                "precipitation": 0.0,
-                "weather_code": w_code,
-                "wind_speed": 12.0,
-                "wind_gusts": 16.0,
-                "humidity": 75,
-            },
-            "hourly": [],
-        }
+        now = datetime.now(timezone.utc)
+        current_at = self._time_utc(current_data.get("time"))
+        if not now - timedelta(hours=1) <= current_at <= now + timedelta(minutes=15):
+            raise ValueError("Open-Meteo current weather is not recent")
+        current = self._validated_item(current_data, current=True)
+        current["timestamp"] = current_at.isoformat()
+        first_hour = current_at.replace(minute=0, second=0, microsecond=0)
+        hourly_items = []
+        for i, raw_timestamp in enumerate(times):
+            try:
+                timestamp = self._time_utc(raw_timestamp)
+                if not first_hour <= timestamp < first_hour + timedelta(hours=24):
+                    continue
+                source_item = {key: values[i] for key, values in hourly_data.items()
+                               if key != "time" and isinstance(values, list) and i < len(values)}
+                item = self._validated_item(source_item, current=False)
+                item["timestamp"] = timestamp.isoformat()
+                hourly_items.append(item)
+            except (TypeError, ValueError, OverflowError):
+                logger.debug("Skipping incomplete Open-Meteo forecast hour", exc_info=True)
+        return {"current": current, "hourly": hourly_items}
 
     async def close(self):
         await self.client.aclose()

@@ -76,9 +76,9 @@ class RateLimiter:
         # Key prefix for Redis
         self._key_prefix = "airtrace:ratelimit:v1"
         
-        # Initialize Redis connection if enabled
-        if self._redis_enabled:
-            asyncio.create_task(self._initialize_redis())
+        # The global limiter can be constructed before an event loop exists.
+        # Initialize redis on first async use, serializing concurrent first requests.
+        self._redis_init_lock = asyncio.Lock()
     
     def _setup_default_configs(self):
         """Setup default rate limit configurations"""
@@ -127,6 +127,12 @@ class RateLimiter:
             )
         }
     
+    async def _ensure_redis_initialized(self):
+        if self._redis_enabled and self._redis_client is None:
+            async with self._redis_init_lock:
+                if self._redis_enabled and self._redis_client is None:
+                    await self._initialize_redis()
+
     async def _initialize_redis(self):
         """Initialize Redis connection for distributed rate limiting"""
         try:
@@ -489,6 +495,7 @@ class RateLimiter:
         identifier = self._generate_identifier(ip, user_agent, config.identifier_strategy)
         
         # Check rate limit using Redis or memory fallback
+        await self._ensure_redis_initialized()
         if self._redis_enabled:
             return await self._check_rate_limit_redis(identifier, category.value, config)
         else:
@@ -514,6 +521,7 @@ class RateLimiter:
         current_count = 0
         burst_used = 0
         
+        await self._ensure_redis_initialized()
         if self._redis_enabled and await self._check_redis_health():
             try:
                 redis_key = self._generate_redis_key(identifier, category.value, window_start)

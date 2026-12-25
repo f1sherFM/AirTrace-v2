@@ -87,6 +87,7 @@ class CardioAnalysisReport(BaseModel):
     verdict_summary: str
     
     # Air vs Weather Breakdown
+    pm25_available: bool = False      # Missing particulate data cannot justify a green verdict
     air_quality_score: int            # 0..100
     air_quality_summary: str          # Explanation of main pollutant & lung impact
     dominant_pollutant: Optional[str] = None

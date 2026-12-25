@@ -14,7 +14,7 @@ def _normalize_nmu(nmu_level: Optional[str]) -> str:
     norm = nmu_level.lower().strip()
     if "критич" in norm or "critical" in norm or "blacksky" in norm:
         return "critical"
-    if "высок" in norm or "high" in norm:
+    if "высок" in norm or "high" in norm or norm in ("alert", "active"):
         return "high"
     if "средн" in norm or "medium" in norm or "moderate" in norm:
         return "medium"
@@ -30,15 +30,44 @@ def generate_activity_advisories(
     nmu_level: Optional[str] = "none",
     pollutants: Optional[dict[str, Any]] = None,
     weather: Optional[dict[str, Any]] = None,
+    data_available: bool = True,
 ) -> OverallAdvisory:
     """Generate structured activity recommendations based on AQI and NMU."""
     pollutants = pollutants or {}
     weather = weather or {}
     norm_nmu = _normalize_nmu(nmu_level)
-    pm25 = pollutants.get("pm2_5")
+    if not data_available or not 0 <= aqi_value <= 500:
+        message = "Нет достаточно свежих и достоверных данных для рекомендаций."
+        titles = {
+            ActivityType.OUTDOOR_SPORTS: "Спорт на улице",
+            ActivityType.VENTILATION: "Проветривание",
+            ActivityType.MASKS: "Защитная маска",
+            ActivityType.AIR_PURIFIER: "Очиститель воздуха",
+            ActivityType.SENSITIVE_GROUPS: "Чувствительные группы",
+        }
+        return OverallAdvisory(
+            aqi=aqi_value,
+            data_available=False,
+            aqi_category=aqi_category,
+            nmu_level=norm_nmu,
+            summary=message,
+            generated_at=datetime.now(timezone.utc).isoformat(),
+            activities=[
+                ActivityAdvice(
+                    category=category, title=title, status=ActivityStatus.UNAVAILABLE,
+                    status_label="Нет данных", badge_color="#64748B", icon="alert-circle",
+                    headline="Условия не оценены", description=message,
+                )
+                for category, title in titles.items()
+            ],
+        )
+
+    # Escalate recommendations, not the measured AQI. A worse NMU condition
+    # must never relax a restriction triggered by AQI, and vice versa.
+    advisory_level = max(aqi_value, {"medium": 101, "high": 151, "critical": 151}.get(norm_nmu, 0))
 
     # 1. Outdoor Sports Advice
-    if aqi_value <= 50 and norm_nmu in ("none", "low"):
+    if advisory_level <= 50:
         sports = ActivityAdvice(
             category=ActivityType.OUTDOOR_SPORTS,
             title="Спорт на улице",
@@ -47,10 +76,10 @@ def generate_activity_advisories(
             badge_color="#10B981",
             icon="activity",
             headline="Отличное время для тренировок на воздухе",
-            description="Качество воздуха идеальное для пробежек, велопрогулок и любых активностей.",
-            tips=["Подходит для интервального и длительного бега", "Дыхательные пути защищены чистым воздухом"],
+            description="По имеющимся данным условия обычно благоприятны для активности; учитывайте самочувствие.",
+            tips=["Подходит для интервального и длительного бега", "Учитывайте индивидуальную чувствительность к загрязнению"],
         )
-    elif aqi_value <= 100 and norm_nmu != "critical":
+    elif advisory_level <= 100:
         sports = ActivityAdvice(
             category=ActivityType.OUTDOOR_SPORTS,
             title="Спорт на улице",
@@ -62,7 +91,7 @@ def generate_activity_advisories(
             description="Качество воздуха приемлемое. Здоровым людям можно тренироваться, при одышке снизьте темп.",
             tips=["Выбирайте парки вдали от магистралей", "При признаках усталости перейдите на ходьбу"],
         )
-    elif aqi_value <= 150 or norm_nmu in ("medium", "high"):
+    elif advisory_level <= 150:
         sports = ActivityAdvice(
             category=ActivityType.OUTDOOR_SPORTS,
             title="Спорт на улице",
@@ -83,12 +112,12 @@ def generate_activity_advisories(
             badge_color="#EF4444",
             icon="shield-alert",
             headline="Исключите любые тренировки на улице",
-            description="Опасная концентрация микрочастиц. Глубокое дыхание при беге доставляет токсины прямо в легкие.",
+            description="Текущие показатели или НМУ требуют осторожности; избегайте интенсивной нагрузки на улице.",
             tips=["Тренируйтесь только дома или в зале с HEPA-фильтрами", "Сократите любые физические усилия вне помещений"],
         )
 
     # 2. Window Ventilation Advice
-    if aqi_value <= 50 and norm_nmu in ("none", "low"):
+    if advisory_level <= 50:
         vent = ActivityAdvice(
             category=ActivityType.VENTILATION,
             title="Проветривание",
@@ -100,7 +129,7 @@ def generate_activity_advisories(
             description="Воздух за окном чистый и свежий. Рекомендуется регулярное сквозное проветривание.",
             tips=["Открывайте окна на 20-30 минут несколько раз в день", "Обновите воздух перед сном"],
         )
-    elif aqi_value <= 100 and norm_nmu not in ("high", "critical"):
+    elif advisory_level <= 100:
         vent = ActivityAdvice(
             category=ActivityType.VENTILATION,
             title="Проветривание",
@@ -112,7 +141,7 @@ def generate_activity_advisories(
             description="Проветривайте кратковременно (10-15 минут), желательно рано утром или после осадков.",
             tips=["Избегайте часов пик (8-10 утра и 18-20 вечера)", "Используйте режим микропроветривания"],
         )
-    elif aqi_value <= 150 or norm_nmu == "medium":
+    elif advisory_level <= 150:
         vent = ActivityAdvice(
             category=ActivityType.VENTILATION,
             title="Проветривание",
@@ -133,12 +162,12 @@ def generate_activity_advisories(
             badge_color="#EF4444",
             icon="x-circle",
             headline="Держите окна плотно закрытыми",
-            description="Смог и высокая концентрация ПДК. Открытые окна быстро наполнят жилье вредными взвесями.",
+            description="Текущие показатели или НМУ неблагоприятны; ориентируйтесь на местные предупреждения.",
             tips=["Закройте окна и балконные двери", "Включите рециркуляцию в кондиционерах"],
         )
 
     # 3. Mask Protection Advice
-    if aqi_value <= 100:
+    if advisory_level <= 100:
         masks = ActivityAdvice(
             category=ActivityType.MASKS,
             title="Защитная маска",
@@ -148,9 +177,9 @@ def generate_activity_advisories(
             icon="smile",
             headline="Средства защиты не требуются",
             description="Концентрация загрязнителей находится в пределах нормы для большинства людей.",
-            tips=["Обычное дыхание безопасно"],
+            tips=["Учитывайте индивидуальные рекомендации врача"],
         )
-    elif aqi_value <= 150:
+    elif advisory_level <= 150:
         masks = ActivityAdvice(
             category=ActivityType.MASKS,
             title="Защитная маска",
@@ -171,12 +200,12 @@ def generate_activity_advisories(
             badge_color="#EF4444",
             icon="shield-alert",
             headline="Надевайте респиратор FFP2 или FFP3",
-            description="Высокая запыленность и токсичность воздуха. Защитите дыхательные пути плотным респиратором.",
+            description="При загрязнении частицами плотно прилегающий респиратор может уменьшить воздействие; от газов он не защищает.",
             tips=["Убедитесь в плотном прилегании по контуру лица", "Минимизируйте время нахождения на открытом воздухе"],
         )
 
     # 4. Air Purifier Advice
-    if aqi_value <= 50:
+    if advisory_level <= 50:
         purifier = ActivityAdvice(
             category=ActivityType.AIR_PURIFIER,
             title="Очиститель воздуха",
@@ -188,7 +217,7 @@ def generate_activity_advisories(
             description="Качество входящего воздуха высокое, нагрузка на фильтры минимальна.",
             tips=["Достаточно стандартного авто-режима"],
         )
-    elif aqi_value <= 100:
+    elif advisory_level <= 100:
         purifier = ActivityAdvice(
             category=ActivityType.AIR_PURIFIER,
             title="Очиститель воздуха",
@@ -214,7 +243,7 @@ def generate_activity_advisories(
         )
 
     # 5. Sensitive Groups Advice
-    if aqi_value <= 50:
+    if advisory_level <= 50:
         sensitive = ActivityAdvice(
             category=ActivityType.SENSITIVE_GROUPS,
             title="Чувствительные группы",
@@ -222,11 +251,11 @@ def generate_activity_advisories(
             status_label="Безопасно",
             badge_color="#10B981",
             icon="heart",
-            headline="Безопасно для всех возрастов",
-            description="Отличные условия для детей, беременных женщин, пожилых людей и людей с аллергией.",
+            headline="Условия обычно благоприятны",
+            description="По индексу загрязнение невысокое; индивидуальные риски для здоровья сохраняются.",
             tips=["Полезны длительные прогулки в лесопарках"],
         )
-    elif aqi_value <= 100:
+    elif advisory_level <= 100:
         sensitive = ActivityAdvice(
             category=ActivityType.SENSITIVE_GROUPS,
             title="Чувствительные группы",
@@ -238,7 +267,7 @@ def generate_activity_advisories(
             description="Людям с астмой стоит контролировать дыхание и держаться подальше от оживленных дорог.",
             tips=["Держите базисную терапию при себе", "Планируйте прогулки в зеленых зонах"],
         )
-    elif aqi_value <= 150:
+    elif advisory_level <= 150:
         sensitive = ActivityAdvice(
             category=ActivityType.SENSITIVE_GROUPS,
             title="Чувствительные группы",
@@ -264,17 +293,25 @@ def generate_activity_advisories(
         )
 
     # Summary
-    if aqi_value <= 50 and norm_nmu in ("none", "low"):
-        summary = "Отличное качество воздуха: безопасно для прогулок, проветривания и спорта."
-    elif aqi_value <= 100:
-        summary = "Умеренное качество воздуха: безопасно для большинства, чувствительным группам стоит снизить нагрузки."
-    elif aqi_value <= 150:
+    if advisory_level <= 50:
+        summary = "По текущим данным загрязнение невысокое; учитывайте своё самочувствие и местные условия."
+    elif advisory_level <= 100:
+        summary = "Умеренное качество воздуха: чувствительным группам стоит снизить нагрузки."
+    elif advisory_level <= 150:
         summary = "Повышенный уровень загрязнения: рекомендуется закрыть окна, воздержаться от бега на улице."
     else:
-        summary = "Опасный уровень загрязнения: держите окна закрытыми, используйте HEPA-очиститель и респиратор FFP2 на улице."
+        summary = "По текущим показателям или НМУ следует ограничить нагрузку и ориентироваться на местные предупреждения."
+
+    if advisory_level > aqi_value:
+        # NMU is a dispersion-risk signal, not another measured pollutant.
+        caution_note = "Учтён риск неблагоприятных метеоусловий; это мера предосторожности, а не новый замер AQI."
+        summary = caution_note + " " + summary
+        for advice in (sports, vent, masks, purifier, sensitive):
+            advice.description = caution_note + " " + advice.description
 
     return OverallAdvisory(
         aqi=aqi_value,
+        data_available=True,
         aqi_category=aqi_category,
         nmu_level=norm_nmu,
         summary=summary,

@@ -4,7 +4,7 @@
 
 {% block og_tags %}
 <meta property="og:title" content="AirTrace — Бег и ходьба в г. {{ current_city.name }} | RunScore и Зелёные окна">
-<meta property="og:description" content="Интерактивная аналитика для бега и прогулок: RunScore {{ report.overall_score }}/100, температурная адаптация ({{ report.temperature }}°C), 24ч график лучших окон и рекомендации экипировки.">
+{% if report %}<meta property="og:description" content="RunScore {{ report.overall_score }}/100 и прогноз условий на улице.">{% else %}<meta property="og:description" content="Данные для RunScore недоступны.">{% endif %}
 {% endblock %}
 
 {% block location_display %}Бег, ходьба и кардио-аналитика • {{ current_city.name }}{% endblock %}
@@ -19,7 +19,7 @@
                     <i data-lucide="activity" class="w-3.5 h-3.5"></i>
                     <span>AirTrace Cardio Engine v3.5</span>
                 </span>
-                {% if report.nmu_active %}
+                {% if report and report.nmu_active %}
                 <span class="text-xs px-3 py-1 rounded-full bg-rose-500/20 text-rose-300 border border-rose-400/30 font-bold">
                     ⚠️ Режим НМУ активен
                 </span>
@@ -31,7 +31,7 @@
             </h1>
             <p class="text-sm md:text-base opacity-80 mt-2 max-w-2xl">
                 Специализированная аналитика для ходьбы и бега. Мы объединяем данные чистоты воздуха (AQI, PM2.5) с погодой, 
-                осадками и сибирской калибровкой морозов, чтобы защитить ваши лёгкие и суставы.
+                осадками и температурой для ориентировочной оценки условий. Это не медицинская консультация и не гарантия безопасности занятий.
             </p>
         </div>
 
@@ -71,6 +71,12 @@
     </div>
 </div>
 
+{% if not report %}
+<section class="glass rounded-3xl p-6 mb-6 border border-amber-300/40" role="status" data-testid="cardio-unavailable">
+    <h2 class="text-xl font-bold text-amber-200">Данные для RunScore недоступны</h2>
+    <p class="text-sm opacity-80 mt-2">Проверенные данные о воздухе и погоде сейчас недоступны. Оценка активности и рекомендации не рассчитаны. Повторите попытку позже.</p>
+</section>
+{% else %}
 <!-- Main RunScore Hero Overview -->
 <div class="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-6">
     <!-- Big RunScore Dial Card -->
@@ -300,6 +306,7 @@
         </div>
     </div>
 
+    {% if report.hourly_timeline %}
     <!-- Timeline Scroll Container -->
     <div class="overflow-x-auto pb-4 pt-2 -mx-2 px-2 scrollbar-thin">
         <div class="min-w-[800px] flex items-end gap-2.5 h-56 pb-2">
@@ -351,6 +358,7 @@
             {% endfor %}
         </div>
     </div>
+    {% else %}<p class="text-sm opacity-80" role="status">Проверенный почасовой прогноз недоступен.</p>{% endif %}
 </section>
 
 <!-- 3 Differentiated Activity Recommendations -->
@@ -498,21 +506,21 @@
             <span>Физиология и правила безопасности лёгких</span>
         </h3>
         <p class="text-xs opacity-75 mb-4">
-            Медицинские принципы AirTrace для сохранения здоровья сердечно-сосудистой и дыхательной систем.
+            Общие ориентиры AirTrace, не заменяющие индивидуальную медицинскую консультацию.
         </p>
 
         <div class="space-y-3 text-xs">
             <div class="panel p-3.5 rounded-xl border-l-4 border-emerald-400">
                 <div class="font-bold text-white mb-1">Правило 250 метров от автомагистралей</div>
                 <div class="opacity-80 leading-relaxed">
-                    Бег вдоль оживлённых дорог нивелирует пользу тренировки. При форсированном дыхании на темпе объём вентиляции лёгких возрастает с 6 до 80–120 л/мин, увлекая наночастицы сажи и выхлопных газов глубоко в альвеолы.
+                    Оживлённые дороги могут повышать воздействие загрязнителей; удалённость от дороги сама по себе не гарантирует безопасность.
                 </div>
             </div>
 
             <div class="panel p-3.5 rounded-xl border-l-4 border-sky-400">
                 <div class="font-bold text-white mb-1">Сибирская калибровка мороза (-15°C ... -23°C)</div>
                 <div class="opacity-80 leading-relaxed">
-                    Для адаптированных людей бег при температурах до -23°C вполне безопасен при условии использования баффа (прогрев воздуха) и исключения длительных пауз. Настоящий экстремальный мороз начинается от -24°C, когда высок риск рефлекторного спазма бронхов.
+                    Холод и ветер могут повышать риск во время занятий на улице даже у адаптированных людей. Оценка температуры не заменяет индивидуальную оценку здоровья и фактических условий.
                 </div>
             </div>
 
@@ -525,4 +533,5 @@
         </div>
     </div>
 </div>
+{% endif %}
 {% endblock %}

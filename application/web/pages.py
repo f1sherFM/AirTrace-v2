@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import logging
 from types import SimpleNamespace
 from typing import Any, Optional
 
+from application.queries.data_quality import as_utc, is_verified_air_quality
 from application.queries.ranking import query_national_ranking, record_city_ranking_snapshot
 from core.settings import get_cities_mapping
+from fastapi import HTTPException
 from domain.advisory import generate_activity_advisories
 from utils import MOSCOW_TZ, format_russian_timestamp
 
@@ -173,10 +175,22 @@ def normalize_current_payload(payload: dict[str, Any], *, lat: float, lon: float
     return normalized
 
 
+def _forecast_timestamp(payload: dict[str, Any]) -> Optional[datetime]:
+    return as_utc(payload.get("timestamp"), naive_timezone=MOSCOW_TZ)
+
+
+def _in_forecast_window(payload: dict[str, Any]) -> bool:
+    timestamp = _forecast_timestamp(payload)
+    now = datetime.now(timezone.utc)
+    return timestamp is not None and now.replace(minute=0, second=0, microsecond=0) <= timestamp <= now + timedelta(hours=48)
+
+
 def normalize_forecast_payload(items: list[dict[str, Any]], *, lat: float, lon: float) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     for item in items or []:
-        normalized.append(normalize_current_payload(item, lat=lat, lon=lon))
+        value = normalize_current_payload(item, lat=lat, lon=lon)
+        value["verified"] = is_verified_air_quality(item, forecast=True) and _in_forecast_window(item)
+        normalized.append(value)
     return normalized
 
 
@@ -275,7 +289,7 @@ async def build_index_context(*, request: Any, service: WebAppService) -> dict[s
     return {
         "request": request,
         "cities": cities_map,
-        "cities_map_json": json.dumps(cities_map_data, ensure_ascii=False),
+        "cities_map_json": cities_map_data,
         "ranking": ranking,
         **health_context,
         "title": "AirTrace RU - Мониторинг качества воздуха",
@@ -312,13 +326,14 @@ async def build_city_page_context(
         ),
         _health_context(service),
     )
+    current_verified = is_verified_air_quality(current_raw)
     current = normalize_current_payload(current_raw, lat=lat, lon=lon)
     forecast = normalize_forecast_payload(forecast_raw[:forecast_hours], lat=lat, lon=lon)
     forecast_groups = group_forecast_by_day(forecast)
     history_items = normalize_history_payload((history_raw or {}).get("items", [])[:12])
     explainability = build_explainability(current)
     data_status_notice = build_data_status_notice(current)
-    if not is_custom and city_key:
+    if current_verified and not is_custom and city_key:
         try:
             record_city_ranking_snapshot(
                 key=city_key,
@@ -331,6 +346,7 @@ async def build_city_page_context(
                 region=city.get("region"),
                 nmu_level=current.get("nmu_risk") or "none",
                 pm2_5=current.get("pollutants", {}).get("pm2_5") if isinstance(current.get("pollutants"), dict) else None,
+                observed_at=current.get("timestamp"),
             )
         except Exception as exc:
             logger.debug("Failed to record city ranking snapshot for %s: %s", city_key, exc, exc_info=True)
@@ -340,14 +356,15 @@ async def build_city_page_context(
         nmu_level=current.get("nmu_risk") or "none",
         pollutants=current.get("pollutants"),
         weather=current.get("weather"),
+        data_available=current_verified,
     )
     cardio_report = None
-    if not is_custom and city_key:
+    if current_verified and not is_custom and city_key:
         try:
             from application.queries.cardio import get_city_cardio_analysis
             cardio_report = await get_city_cardio_analysis(city_key)
         except Exception as exc:
-            logger.debug("Failed to get cardio analysis for city %s: %s", city_key, exc)
+            logger.debug("Failed to get cardio analysis for city %s: %s", city_key, exc, exc_info=True)
 
     return {
         "request": request,
@@ -355,10 +372,21 @@ async def build_city_page_context(
         "current_city": city,
         "city_key": city_key,
         "data": current,
+        "current_verified": current_verified,
         "advisory": advisory,
         "cardio_report": cardio_report,
         "forecast": forecast,
         "forecast_groups": forecast_groups,
+        "forecast_chart_data": [
+            {
+                "time": _forecast_timestamp(hour).astimezone(MOSCOW_TZ).strftime("%d.%m %H:%M"),
+                "timestamp": _forecast_timestamp(hour).isoformat(),
+                "aqi": hour["aqi"]["value"],
+                "category": hour["aqi"]["category"],
+                "pm25": hour["pollutants"]["pm2_5"],
+            }
+            for hour in forecast if hour["verified"]
+        ],
         "selected_forecast_hours": forecast_hours,
         "history": history_items,
         "trends": trends_raw,
@@ -451,7 +479,7 @@ async def build_compare_page_context(
     city_keys: list[str],
 ) -> dict[str, Any]:
     cities = get_cities_mapping()
-    selected = [key for key in city_keys if key in cities][:4]
+    selected = list(dict.fromkeys(key for key in city_keys if key in cities))[:4]
     if not selected:
         selected = ["moscow", "spb"]
 
@@ -467,13 +495,10 @@ async def build_compare_page_context(
             service.get_trends_data(city_key=key, range_preset="7d"),
             return_exceptions=True,
         )
-        is_available = True
         if isinstance(current_raw, Exception):
-            logger.debug("Failed to fetch current air data for compare city %s: %s", key, current_raw)
+            logger.debug("Failed to fetch current air data for compare city %s: %s", key, current_raw, exc_info=current_raw)
             current_raw = {}
-            is_available = False
-        elif not current_raw or current_raw.get("aqi") is None:
-            is_available = False
+        is_available = is_verified_air_quality(current_raw)
 
         if isinstance(forecast_raw, Exception):
             forecast_raw = []
@@ -497,12 +522,18 @@ async def build_compare_page_context(
         forecast_points = []
         if isinstance(forecast_raw, list):
             for item in forecast_raw:
-                if isinstance(item, dict):
-                    ts = item.get("timestamp", "")
-                    hour_label = ts[11:16] if len(ts) >= 16 else f"{len(forecast_points)}:00"
-                    aqi_info = item.get("aqi", {})
-                    aqi_val = aqi_info.get("value", 0) if isinstance(aqi_info, dict) else (aqi_info or 0)
-                    forecast_points.append({"time": hour_label, "aqi": int(aqi_val)})
+                if isinstance(item, dict) and is_verified_air_quality(item, forecast=True):
+                    timestamp = _forecast_timestamp(item)
+                    if timestamp is None or not _in_forecast_window(item):
+                        continue
+                    aqi_info = item["aqi"]
+                    aqi_val = aqi_info["value"] if isinstance(aqi_info, dict) else aqi_info
+                    forecast_points.append({
+                        "timestamp": timestamp.isoformat(),
+                        "time": timestamp.astimezone(MOSCOW_TZ).strftime("%d.%m %H:%M"),
+                        "aqi": int(aqi_val),
+                    })
+            forecast_points.sort(key=lambda point: point["timestamp"])
 
         cards.append(
             {
@@ -518,39 +549,23 @@ async def build_compare_page_context(
             }
         )
 
-    # Compute comparative verdict
+    # Do not crown a city from missing/stale readings, or compare a sample of one.
+    valid_cards = [card for card in cards if card["is_available"]]
     verdict = None
-    if cards:
-        valid_cards = [c for c in cards if c.get("is_available") and c["current"].get("aqi", {}).get("value") is not None]
-        pool = valid_cards if valid_cards else cards
-        cleanest = min(pool, key=lambda c: c["current"]["aqi"]["value"])
-        highest = max(pool, key=lambda c: c["current"]["aqi"]["value"])
+    if len(valid_cards) >= 2:
+        cleanest = min(valid_cards, key=lambda card: card["current"]["aqi"]["value"])
+        highest = max(valid_cards, key=lambda card: card["current"]["aqi"]["value"])
         min_val = cleanest["current"]["aqi"]["value"]
         max_val = highest["current"]["aqi"]["value"]
         diff_pct = round(((max_val - min_val) / max(max_val, 1)) * 100) if max_val > min_val else 0
-
-        if len(cards) >= 2 and min_val != max_val:
-            if min_val <= 50:
-                health_note = "Отличные условия для спорта на улице и проветривания."
-            elif min_val <= 100:
-                health_note = "Умеренное качество воздуха — чувствительным группам стоит ограничить длительные нагрузки на открытом воздухе."
-            elif min_val <= 150:
-                health_note = "Качество воздуха ухудшено даже в городе-лидере — рекомендуется сократить пребывание на открытом воздухе."
-            else:
-                health_note = "Внимание: неблагоприятный уровень загрязнения во всех выбранных городах — ограничьте пребывание на улице и закройте окна."
-
+        if min_val != max_val:
             summary = (
-                f"Самый чистый воздух среди выбранных городов прямо сейчас — в г. {cleanest['city']['name']} "
-                f"(AQI {min_val}, {cleanest['current']['aqi']['category']}). "
-                f"Здесь на {diff_pct}% чище, чем в г. {highest['city']['name']} (AQI {max_val}). "
-                f"{health_note}"
+                f"Самый низкий подтверждённый AQI — в г. {cleanest['city']['name']} ({min_val}). "
+                f"Самый высокий — в г. {highest['city']['name']} ({max_val}). "
+                f"Разница индексов: {max_val - min_val} пунктов."
             )
         else:
-            summary = (
-                f"Качество воздуха в выбранных городах на близком уровне "
-                f"(средний AQI {round(sum(c['current']['aqi']['value'] for c in cards) / max(len(cards), 1))})."
-            )
-
+            summary = f"Подтверждённые индексы AQI совпадают ({min_val})."
         verdict = {
             "cleanest_city": cleanest["city"]["name"],
             "cleanest_key": cleanest["city_key"],
@@ -559,8 +574,9 @@ async def build_compare_page_context(
             "highest_city": highest["city"]["name"],
             "highest_aqi": max_val,
             "diff_pct": diff_pct,
+            "tied": min_val == max_val,
             "summary": summary,
-            "has_nmu_risk": any(c["current"].get("nmu_risk") not in (None, "none") for c in cards),
+            "has_nmu_risk": any(c["current"].get("nmu_risk") in ("medium", "high", "alert", "critical", "active") for c in valid_cards),
         }
 
     # Format multi-series forecast for interactive SVG overlay
@@ -569,7 +585,7 @@ async def build_compare_page_context(
             "key": card["city_key"],
             "name": card["city"]["name"],
             "color": card["series_color"],
-            "current_aqi": card["current"]["aqi"]["value"],
+            "current_aqi": card["current"]["aqi"]["value"] if card["is_available"] else None,
             "points": card["forecast_points"],
         }
         for card in cards
@@ -583,11 +599,12 @@ async def build_compare_page_context(
     return {
         "request": request,
         "cities": cities,
-        "all_cities_json": json.dumps(all_cities_flat, ensure_ascii=False),
+        "all_cities_json": all_cities_flat,
         "compare_cards": cards,
         "selected_cities": selected,
         "comparison_verdict": verdict,
-        "compare_forecast_json": json.dumps(compare_series, ensure_ascii=False),
+        "comparison_available_count": len(valid_cards),
+        "compare_forecast_json": compare_series,
         "title": "Сравнение городов",
         **health_context,
     }
@@ -648,7 +665,7 @@ async def build_running_page_context(
     cities_map = get_cities_mapping()
     norm_key = (city_key or "moscow").strip().lower()
     if norm_key not in cities_map:
-        norm_key = "moscow"
+        raise HTTPException(status_code=404, detail="Город не найден в каталоге")
 
     current_city = cities_map[norm_key]
     health_context = await _health_context(service)
@@ -657,21 +674,7 @@ async def build_running_page_context(
         report = await get_city_cardio_analysis(norm_key)
     except Exception as exc:
         logger.error("Error generating cardio analysis for %s: %s", norm_key, exc, exc_info=True)
-        from domain.cardio import analyze_city_cardio
-        report = analyze_city_cardio(
-            city_key=norm_key,
-            city_name=current_city.get("name", norm_key),
-            region=current_city.get("region"),
-            current_aqi=40,
-            weather_data={
-                "temperature": 10.0,
-                "apparent_temperature": 9.0,
-                "precipitation": 0.0,
-                "weather_code": 0,
-                "wind_speed": 10.0,
-                "wind_gusts": 15.0,
-            },
-        )
+        report = None
 
     all_cities = sorted(
         [
@@ -686,7 +689,7 @@ async def build_running_page_context(
         key=lambda c: c["name"],
     )
 
-    timeline_points = [item.model_dump(mode="json") for item in report.hourly_timeline]
+    timeline_points = [item.model_dump(mode="json") for item in report.hourly_timeline] if report else []
 
     return {
         "request": request,

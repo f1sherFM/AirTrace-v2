@@ -2,6 +2,7 @@ from pathlib import Path
 import importlib.util
 import os
 import sys
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -36,8 +37,15 @@ def _load_web_app_module():
 web_app = _load_web_app_module()
 
 
+@pytest.fixture(autouse=True)
+def stub_ssr_health(monkeypatch):
+    """SSR smoke tests do not contact providers; health-specific tests override this."""
+    monkeypatch.setattr(web_app.air_service, "check_health", AsyncMock(return_value={"status": "healthy", "reachable": True}))
+
+
 @pytest.mark.asyncio
-async def test_stage0_ssr_index_renders_html_with_city_marker():
+async def test_stage0_ssr_index_renders_html_with_city_marker(monkeypatch):
+    monkeypatch.setattr("application.web.pages.query_national_ranking", AsyncMock(return_value=None))
     original = web_app.air_service.check_health
 
     async def _fake_health():
@@ -303,7 +311,10 @@ async def test_stage0_ssr_alert_settings_renders_smoke_markers():
 
 
 @pytest.mark.asyncio
-async def test_stage0_ssr_error_flow_renders_error_template():
+async def test_stage0_ssr_error_flow_renders_error_template(monkeypatch):
+    monkeypatch.setattr(web_app.air_service, "get_forecast_data", AsyncMock(return_value=[]))
+    monkeypatch.setattr(web_app.air_service, "get_history_data", AsyncMock(return_value={"items": []}))
+    monkeypatch.setattr(web_app.air_service, "get_trends_data", AsyncMock(return_value={"points": []}))
     original_current = web_app.air_service.get_current_data
 
     async def _fake_current(lat: float, lon: float):

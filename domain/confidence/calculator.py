@@ -53,7 +53,7 @@ class ConfidenceCalculator:
         src_label = source_labels.get(data_source.lower(), f"Источник {data_source}")
 
         if age <= 900:
-            age_label = "данные свежие (< 15 мин)"
+            age_label = "данные свежие (≤ 15 мин)"
         elif age <= 3600:
             age_label = f"замер {age // 60} мин назад"
         elif age <= 86400:
@@ -66,7 +66,7 @@ class ConfidenceCalculator:
             parts.append("основной источник недоступен")
         if fallback:
             parts.append("использован резерв")
-        else:
+        elif available:
             parts.append("без сбоев")
 
         return ", ".join(parts)

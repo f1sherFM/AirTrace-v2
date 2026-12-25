@@ -10,6 +10,7 @@ from typing import Any, List, Optional
 from pydantic import BaseModel, Field
 
 from application.queries.readonly import query_current_air_quality
+from application.queries.data_quality import as_utc, is_verified_air_quality
 from core.settings import load_cities_config
 
 logger = logging.getLogger(__name__)
@@ -32,7 +33,7 @@ class CityRankingItem(BaseModel):
 class NationalOverviewResponse(BaseModel):
     timestamp: str
     cities_count: int
-    average_aqi: float
+    average_aqi: Optional[float] = None
     cleanest_cities: List[CityRankingItem] = Field(default_factory=list)
     attention_cities: List[CityRankingItem] = Field(default_factory=list)
     all_rankings: List[CityRankingItem] = Field(default_factory=list)
@@ -44,6 +45,24 @@ class NationalOverviewResponse(BaseModel):
 _CITY_SNAPSHOTS_CACHE: dict[str, tuple[float, CityRankingItem]] = {}
 SNAPSHOT_CACHE_TTL_SECONDS = 1800  # 30 minutes
 SNAPSHOT_CACHE_MAX_ENTRIES = 128
+_RANKING_WARMUP_TASK: asyncio.Task | None = None
+
+
+def _store_snapshot(key: str, item: CityRankingItem, observed_at: Any) -> None:
+    now = time.time()
+    observed = as_utc(observed_at) if observed_at is not None else datetime.now(timezone.utc)
+    if observed is None:
+        return
+    timestamp = min(now, observed.timestamp())
+    if now - timestamp >= SNAPSHOT_CACHE_TTL_SECONDS:
+        return
+    existing = _CITY_SNAPSHOTS_CACHE.get(key)
+    if existing is not None and existing[0] >= timestamp:
+        return
+    if len(_CITY_SNAPSHOTS_CACHE) >= SNAPSHOT_CACHE_MAX_ENTRIES and key not in _CITY_SNAPSHOTS_CACHE:
+        oldest_key = min(_CITY_SNAPSHOTS_CACHE, key=lambda k: _CITY_SNAPSHOTS_CACHE[k][0])
+        _CITY_SNAPSHOTS_CACHE.pop(oldest_key, None)
+    _CITY_SNAPSHOTS_CACHE[key] = (timestamp, item)
 
 
 def record_city_ranking_snapshot(
@@ -57,13 +76,9 @@ def record_city_ranking_snapshot(
     region: Optional[str] = None,
     nmu_level: str = "none",
     pm2_5: Optional[float] = None,
+    observed_at: str | datetime | None = None,
 ) -> None:
     """Record a verified live measurement into the ranking cache."""
-    # Bounded cache eviction: remove oldest if exceeding limit
-    if len(_CITY_SNAPSHOTS_CACHE) >= SNAPSHOT_CACHE_MAX_ENTRIES and key not in _CITY_SNAPSHOTS_CACHE:
-        oldest_key = min(_CITY_SNAPSHOTS_CACHE, key=lambda k: _CITY_SNAPSHOTS_CACHE[k][0])
-        _CITY_SNAPSHOTS_CACHE.pop(oldest_key, None)
-
     item = CityRankingItem(
         key=key,
         name=name,
@@ -76,7 +91,7 @@ def record_city_ranking_snapshot(
         nmu_level=nmu_level,
         pm2_5=pm2_5,
     )
-    _CITY_SNAPSHOTS_CACHE[key] = (time.time(), item)
+    _store_snapshot(key, item, observed_at)
 
 
 # Focused set of major industrial and geographic centers for quick live ranking
@@ -101,6 +116,8 @@ async def _fetch_city_ranking_item(key: str, city_cfg: Any) -> Optional[CityRank
             query_current_air_quality(lat=city_cfg.lat, lon=city_cfg.lon),
             timeout=4.0,
         )
+        if not is_verified_air_quality(data):
+            return None
         dominant = None
         if data.pollutants and data.pollutants.pm2_5 is not None:
             dominant = "PM2.5"
@@ -120,40 +137,49 @@ async def _fetch_city_ranking_item(key: str, city_cfg: Any) -> Optional[CityRank
             dominant_pollutant=dominant,
             pm2_5=data.pollutants.pm2_5 if data.pollutants else None,
         )
-        _CITY_SNAPSHOTS_CACHE[key] = (now, item)
+        _store_snapshot(key, item, data.timestamp)
         return item
     except Exception as exc:
         logger.debug("Ranking fetch skipped for %s: %s", key, exc)
         return None
 
 
+def _fresh_items(cities: dict) -> list[CityRankingItem]:
+    now = time.time()
+    return [item for key, (ts, item) in _CITY_SNAPSHOTS_CACHE.items()
+            if key in cities and now - ts < SNAPSHOT_CACHE_TTL_SECONDS]
+
+
+async def _warm_ranking(cities: dict) -> None:
+    now = time.time()
+    priority_keys = ["moscow", "spb", "kazan", "ekaterinburg", "chelyabinsk", "sochi"]
+    uncached = [k for k in priority_keys if k in cities and
+                (k not in _CITY_SNAPSHOTS_CACHE or
+                 now - _CITY_SNAPSHOTS_CACHE[k][0] >= SNAPSHOT_CACHE_TTL_SECONDS)]
+    if uncached:
+        await asyncio.gather(*[_fetch_city_ranking_item(k, cities[k]) for k in uncached])
+
+
 async def query_national_ranking() -> NationalOverviewResponse:
     """Generate national overview ranking based on real measurements only."""
-    config = load_cities_config()
-    cities = config.cities
+    global _RANKING_WARMUP_TASK
+    cities = load_cities_config().cities
+    items = _fresh_items(cities)
 
-    now = time.time()
-    items: list[CityRankingItem] = [
-        item for key, (ts, item) in _CITY_SNAPSHOTS_CACHE.items()
-        if now - ts < SNAPSHOT_CACHE_TTL_SECONDS and key in cities
-    ]
-
-    # If cache has few items, warm up a small priority slice of major cities
+    # Concurrent requests share a bounded warm-up in the serving process.
     if len(items) < 4:
-        priority_keys = ["moscow", "spb", "kazan", "ekaterinburg", "chelyabinsk", "sochi"]
-        uncached = [k for k in priority_keys if k not in _CITY_SNAPSHOTS_CACHE and k in cities]
-        if uncached:
-            tasks = [_fetch_city_ranking_item(k, cities[k]) for k in uncached]
-            new_results = await asyncio.gather(*tasks, return_exceptions=True)
-            for res in new_results:
-                if isinstance(res, CityRankingItem) and res not in items:
-                    items.append(res)
+        loop = asyncio.get_running_loop()
+        if (_RANKING_WARMUP_TASK is None or _RANKING_WARMUP_TASK.done()
+                or _RANKING_WARMUP_TASK.get_loop() is not loop):
+            _RANKING_WARMUP_TASK = loop.create_task(_warm_ranking(cities))
+        await asyncio.shield(_RANKING_WARMUP_TASK)
+        items = _fresh_items(cities)
 
     if not items:
         return NationalOverviewResponse(
             timestamp=datetime.now(timezone.utc).isoformat(),
             cities_count=0,
-            average_aqi=0.0,
+            average_aqi=None,
             summary="Рейтинг формируется по мере поступления замеров. Выберите интересующий город для анализа.",
         )
 

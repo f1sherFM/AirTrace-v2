@@ -260,6 +260,12 @@ async def lifespan(app: FastAPI):
         finally:
             unified_weather_service.set_current_persistence_callback(None)
 
+        try:
+            from infrastructure.integrations.open_meteo_weather import open_meteo_weather_service
+            await open_meteo_weather_service.close()
+        except Exception as exc:
+            logger.warning("Open-Meteo weather cleanup failed: %s", type(exc).__name__)
+
         air_quality_service = get_air_quality_service()
         if air_quality_service is not None:
             await air_quality_service.cleanup()
@@ -313,7 +319,7 @@ def _register_exception_handlers(app: FastAPI) -> None:
             return "VALIDATION_ERROR"
         return "INTERNAL_ERROR"
 
-    def _build_v2_error_response(*, status_code: int, code: str, message: str, details: Any = None) -> UnicodeJSONResponse:
+    def _build_v2_error_response(*, status_code: int, code: str, message: str, details: Any = None, headers: dict | None = None) -> UnicodeJSONResponse:
         normalized_details = jsonable_encoder(
             details,
             custom_encoder={
@@ -325,8 +331,16 @@ def _register_exception_handlers(app: FastAPI) -> None:
         return UnicodeJSONResponse(
             status_code=status_code,
             content=payload,
-            headers=dict(V2_RESPONSE_HEADERS),
+            headers=headers if headers is not None else dict(V2_RESPONSE_HEADERS),
         )
+
+    def _contract_headers(request: Request) -> dict[str, str]:
+        if request.url.path.startswith("/v3/"):
+            headers = {"X-AirTrace-API-Version": "3", "X-AirTrace-Contract": "v3-public"}
+            if request.url.path == "/v3/ai/consult":
+                headers["Cache-Control"] = "no-store"
+            return headers
+        return dict(V2_RESPONSE_HEADERS)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_exception_handler(request: Request, exc: StarletteHTTPException):
@@ -337,15 +351,21 @@ def _register_exception_handlers(app: FastAPI) -> None:
                 code=_status_to_v2_code(exc.status_code),
                 message=exc.detail if isinstance(exc.detail, str) else "Request failed",
                 details=None if isinstance(exc.detail, str) else exc.detail,
+                headers={**_contract_headers(request), **(exc.headers or {})},
             )
         error_response = ErrorResponse(code=f"HTTP_{exc.status_code}", message=exc.detail)
         return UnicodeJSONResponse(status_code=exc.status_code, content=error_response.model_dump(mode="json"))
 
     @app.exception_handler(RequestValidationError)
     async def request_validation_exception_handler(request: Request, exc: RequestValidationError):
-        logger.warning("Validation exception: %s", exc.errors())
+        errors = exc.errors()
+        if request.url.path == "/v3/ai/consult":
+            # Pydantic error inputs can contain entire private questions.
+            errors = [{"loc": [part for part in error["loc"] if isinstance(part, int) or part in {"body", "query", "city", "q", "refresh", "city_key", "question", "force_refresh"}],
+                       "type": error["type"], "msg": "Invalid consultation input"} for error in errors]
+        logger.warning("Validation exception: %s", errors)
         normalized_details = jsonable_encoder(
-            exc.errors(),
+            errors,
             custom_encoder={
                 Exception: lambda value: str(value),
             },
@@ -356,17 +376,22 @@ def _register_exception_handlers(app: FastAPI) -> None:
                 code="VALIDATION_ERROR",
                 message="Request validation failed",
                 details=normalized_details,
+                headers=_contract_headers(request),
             )
         return JSONResponse(status_code=422, content={"detail": normalized_details})
 
     @app.exception_handler(Exception)
     async def general_exception_handler(request: Request, exc: Exception):
-        logger.error("Unhandled exception: %s: %s", type(exc).__name__, exc)
+        if request.url.path == "/v3/ai/consult":
+            logger.error("Unhandled AI consultation exception: %s", type(exc).__name__)
+        else:
+            logger.error("Unhandled exception: %s: %s", type(exc).__name__, exc)
         if _is_v2_request(request):
             return _build_v2_error_response(
                 status_code=500,
                 code="INTERNAL_ERROR",
                 message="Internal server error",
+                headers=_contract_headers(request),
             )
         error_response = ErrorResponse(code="INTERNAL_ERROR", message="Внутренняя ошибка сервера")
         return UnicodeJSONResponse(status_code=500, content=error_response.model_dump(mode="json"))
@@ -397,6 +422,8 @@ def create_api_app() -> FastAPI:
         elif request.url.path.startswith("/v3/"):
             response.headers.setdefault("X-AirTrace-API-Version", "3")
             response.headers.setdefault("X-AirTrace-Contract", "v3-public")
+            if request.url.path == "/v3/ai/consult":
+                response.headers["Cache-Control"] = "no-store"
         return response
 
     app.add_middleware(

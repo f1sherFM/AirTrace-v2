@@ -2,9 +2,11 @@
 
 import pytest
 from fastapi.testclient import TestClient
+from unittest.mock import AsyncMock
 
 from domain.cardio import (
     ActivityLevel,
+    analyze_city_cardio,
     SurfaceCondition,
     ThermalZone,
     calculate_run_score,
@@ -145,8 +147,10 @@ def test_activity_recommendations_differentiation():
     assert recs["tempo_run"].max_duration_minutes == 0
 
 
-def test_api_v3_cardio_endpoint():
+def test_api_v3_cardio_endpoint(monkeypatch):
     """Verify that /v3/cardio/{city} returns full cardio report with V3 headers."""
+    report = _report(hourly=True)
+    monkeypatch.setattr("api.v3.routes.get_city_cardio_analysis", AsyncMock(return_value=report))
     response = client.get("/v3/cardio/moscow")
     assert response.status_code == 200
     assert response.headers.get("X-AirTrace-API-Version") == "3"
@@ -173,3 +177,88 @@ def test_api_v3_cardio_city_not_found():
     """Verify that /v3/cardio returns 404 for unknown city key."""
     response = client.get("/v3/cardio/nonexistent_unknown_city")
     assert response.status_code == 404
+
+
+def _report(*, aqi=20, temp=10.0, apparent_temp=10.0, pm25=5.0, nmu=False, hourly=False):
+    telemetry = {
+        "temperature": temp, "apparent_temperature": apparent_temp,
+        "precipitation": 0.0, "weather_code": 0, "wind_speed": 5.0,
+    }
+    return analyze_city_cardio(
+        city_key="moscow", city_name="Москва", region="Москва",
+        current_aqi=aqi, pollutants={"pm2_5": pm25}, weather_data=telemetry,
+        hourly_forecast=[{"timestamp": "2026-01-01T10:00:00+00:00", "aqi": aqi, "pm25": pm25, **telemetry}] if hourly else [],
+        nmu_active=nmu,
+    )
+
+
+@pytest.mark.parametrize("aqi,pm25,nmu", [(160, 5.0, False), (20, 50.0, False), (20, 5.0, True)])
+def test_bad_air_cannot_be_ideal_despite_good_weather(aqi, pm25, nmu):
+    report = _report(aqi=aqi, pm25=pm25, nmu=nmu)
+    assert report.overall_score < 60
+    assert report.recommendations["jogging"].status in {"caution", "danger"}
+    assert report.recommendations["tempo_run"].status == "danger"
+    assert report.recommendations["tempo_run"].max_duration_minutes == 0
+    assert "Внимание" in report.air_quality_summary
+    if aqi > 150 or nmu:
+        assert report.overall_score <= 35
+        assert report.recommendations["walking"].status == "danger"
+        assert report.recommendations["jogging"].max_duration_minutes == 0
+
+
+def test_apparent_extreme_cold_blocks_running_and_timeline():
+    report = _report(temp=-12.0, apparent_temp=-30.0, hourly=True)
+    assert report.overall_score <= 35
+    assert report.recommendations["jogging"].status == "danger"
+    assert report.recommendations["jogging"].max_duration_minutes == 0
+    assert report.recommendations["tempo_run"].max_duration_minutes == 0
+    assert report.best_window_today is None
+    assert not report.hourly_timeline[0].is_green_window
+
+
+def test_no_fabricated_forecast_windows():
+    report = _report()
+    assert report.best_window_today is None
+    assert report.worst_window_today is None
+    assert report.hourly_timeline == []
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), -1.0])
+def test_invalid_precipitation_is_rejected(bad_value):
+    with pytest.raises(ValueError):
+        calculate_run_score(aqi=20, temp=10, apparent_temp=10, precip_mm=bad_value, wind_kmh=5, weather_code=0)
+
+
+def test_activity_advisory_escalates_monotonically():
+    from domain.advisory import generate_activity_advisories
+
+    rank = {"optimal": 0, "moderate": 1, "caution": 2, "restricted": 3}
+    for aqi in (20, 80, 120, 250):
+        prior = None
+        for nmu in ("none", "low", "medium", "high", "critical"):
+            result = generate_activity_advisories(aqi_value=aqi, nmu_level=nmu)
+            levels = [rank[card.status] for card in result.activities]
+            assert result.aqi == aqi
+            if prior is not None:
+                assert all(new >= old for old, new in zip(prior, levels))
+            prior = levels
+        assert all(level == 3 for level in prior)
+    critical = generate_activity_advisories(aqi_value=20, nmu_level="critical")
+    assert "НМУ" in critical.summary or "метеоусловий" in critical.summary
+
+
+def test_untrusted_aqi_does_not_produce_green_advisory():
+    from domain.advisory import generate_activity_advisories
+
+    result = generate_activity_advisories(aqi_value=0, data_available=False)
+    assert not result.data_available
+    assert all(card.status == "unavailable" for card in result.activities)
+
+
+def test_missing_pm25_never_produces_green_cardio():
+    report = _report(pm25=None, hourly=True)
+    assert not report.pm25_available
+    assert report.overall_score < 40
+    assert report.best_window_today is None
+    assert report.recommendations["jogging"].status == "danger"
+    assert "Нет данных о PM2.5" in report.air_quality_summary

@@ -266,6 +266,27 @@ class WebAppService:
     ) -> Any:
         return await self._request_api(method, path, params=params, headers=None)
 
+    async def get_ai_consultation(self, *, payload: dict[str, Any]) -> dict[str, Any]:
+        """Use the one backend AI service and its quota; never instantiate a second provider."""
+        if not self._alerts_api_base_url:
+            raise HTTPException(status_code=503, detail="Сервис консультаций недоступен")
+        try:
+            result = await self._request_api("POST", "/v3/ai/consult", json_body=payload, timeout_seconds=60.0)
+            if not isinstance(result, dict):
+                raise ValueError("Invalid backend response")
+            return result
+        except HTTPException as exc:
+            messages = {
+                400: "Некорректный запрос консультации",
+                404: "Город не найден в каталоге",
+                422: "Некорректный запрос консультации",
+                429: "Лимит сервиса исчерпан",
+            }
+            status = exc.status_code if exc.status_code in messages else 503
+            raise HTTPException(status, messages.get(status, "Сервис консультаций недоступен")) from None
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=503, detail="Сервис консультаций недоступен") from None
+
     async def _request_api(
         self,
         method: str,
@@ -274,10 +295,11 @@ class WebAppService:
         json_body: Optional[dict[str, Any]] = None,
         params: Optional[dict[str, Any]] = None,
         headers: Optional[dict[str, str]] = None,
+        timeout_seconds: Optional[float] = None,
     ) -> Any:
         async with create_internal_async_client(
             base_url=self._alerts_api_base_url,
-            timeout_seconds=self._alerts_api_timeout_seconds,
+            timeout_seconds=timeout_seconds if timeout_seconds is not None else self._alerts_api_timeout_seconds,
             transport=self._alerts_transport,
             trust_env=self._alerts_api_trust_env,
             max_connections=10,
