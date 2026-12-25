@@ -13,6 +13,7 @@ from typing import Any, Dict, Optional, Tuple
 import httpx
 from pathlib import Path
 
+from core.ai_proxy import has_valid_ai_proxy_secret, proxy_secret_required
 from core.env import load_repo_env
 from domain.cardio.models import CardioAnalysisReport
 
@@ -108,6 +109,7 @@ class AirTraceAIAdvisor:
         user_question: Optional[str] = None,
         force_refresh: bool = False,
         client_key: Optional[str] = None,
+        allow_remote: bool = True,
     ) -> Dict[str, Any]:
         """Generate informational advice with a global and visitor-specific provider budget.
 
@@ -123,13 +125,6 @@ class AirTraceAIAdvisor:
             if client_key is not None else None
         )
         remaining = self._clean_rate_limiter(now, client_bucket)
-
-        if not force_refresh and cache_key is not None and cache_key in self._cache:
-            cached_at, cached_data = self._cache[cache_key]
-            if now - cached_at < self.cache_ttl:
-                self._cache.move_to_end(cache_key)
-                return {**cached_data, "cached": True, "remaining_daily": remaining}
-            del self._cache[cache_key]
 
         def result(text: str, model: str) -> Dict[str, Any]:
             return {
@@ -149,6 +144,31 @@ class AirTraceAIAdvisor:
                 ),
                 f"airtrace-expert-rules{reason}",
             )
+
+        # Production can require independent authenticated SSR forwarding.
+        # An unqualified proxy hop or an invalid/missing required signing key
+        # must not read an earlier model response from cache, invoke the
+        # provider, or consume provider quota. Standalone direct API mode
+        # remains unchanged when neither condition applies.
+        remote_denied = not allow_remote or (
+            proxy_secret_required() and not has_valid_ai_proxy_secret()
+        )
+        if remote_denied:
+            # A deliberately disabled model stays ordinary local analysis,
+            # even when the optional proxy credentials have not been set.
+            if not self.api_key or self.api_key.startswith("your_"):
+                return fallback()
+            return fallback(
+                " (invalid proxy configuration)",
+                message="Внешняя консультация недоступна: не подтверждена конфигурация прокси.\n\n",
+            )
+
+        if not force_refresh and cache_key is not None and cache_key in self._cache:
+            cached_at, cached_data = self._cache[cache_key]
+            if now - cached_at < self.cache_ttl:
+                self._cache.move_to_end(cache_key)
+                return {**cached_data, "cached": True, "remaining_daily": remaining}
+            del self._cache[cache_key]
 
         # A generative model must never override the deterministic danger gate.
         # Avoid transmitting custom questions when the conditions themselves

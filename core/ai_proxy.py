@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import ipaddress
@@ -9,28 +10,43 @@ import os
 import re
 import secrets
 import time
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, Iterable
 
 from starlette.requests import Request
 
 from core.privacy import is_ai_consult_path
+from core.env import configured_alert_api_keys
 
 IP_HEADER = "X-AirTrace-Visitor-IP"
 TIME_HEADER = "X-AirTrace-Visitor-Time"
 SIGNATURE_HEADER = "X-AirTrace-Visitor-Signature"
+SSR_PROXY_HEADER = "X-AirTrace-SSR-Proxy"
 _MAX_SIGNATURE_AGE_SECONDS = 60
 _HASH_KEY = secrets.token_bytes(32)
 
 
 def _signing_key() -> bytes | None:
-    # The existing private alert backend credential supports existing Compose
-    # deployments without a second required secret. The HMAC purpose is isolated.
-    raw = os.getenv("AIRTRACE_AI_PROXY_SECRET", "").strip() or os.getenv("ALERTS_API_KEY", "").strip()
+    # Alert credentials are held by alert API clients, not just internal SSR.
+    # Never derive trust from those credentials or accept an equal value.
+    raw = os.getenv("AIRTRACE_AI_PROXY_SECRET", "").strip()
     if len(raw) < 32 or len(set(raw)) < 8:
         return None
-    return raw.encode("utf-8")
+    key = raw.encode("utf-8")
+    if any(hmac.compare_digest(key, alert_key.encode("utf-8")) for alert_key in configured_alert_api_keys()):
+        return None
+    return key
+
+
+def has_valid_ai_proxy_secret() -> bool:
+    return _signing_key() is not None
+
+
+def proxy_secret_required() -> bool:
+    # Standalone defaults to no requirement; any nonempty invalid setting is
+    # treated as required, rather than silently permitting external requests.
+    raw = os.getenv("AI_REQUIRE_PROXY_SECRET", "").strip().lower()
+    return bool(raw) and raw not in {"0", "false", "no", "off"}
 
 
 def normalize_ip(value: Any) -> str | None:
@@ -81,7 +97,6 @@ def _trusted_client_ip(request: Request, networks: Iterable) -> str | None:
     return peer
 
 
-@lru_cache(maxsize=1)
 def _docker_bridge_gateway() -> str | None:
     """Find one active IPv4 default gateway, not an entire Docker subnet."""
     try:
@@ -99,12 +114,34 @@ def _docker_bridge_gateway() -> str | None:
         return None
 
 
+async def prime_ai_proxy_gateway(app: Any, *, role: str) -> None:
+    """Resolve the optional gateway once at lifespan startup, off the event loop."""
+    if role == "web":
+        declared = os.getenv("WEB_TRUSTED_PROXY_IPS", "").strip()
+        enabled = os.getenv("WEB_TRUST_PROXY_DOCKER_GATEWAY", "false").lower() == "true"
+    elif role == "api":
+        declared = os.getenv("AI_API_TRUSTED_PROXY_IPS", "").strip()
+        enabled = os.getenv("AI_API_TRUST_PROXY_DOCKER_GATEWAY", "false").lower() == "true"
+    else:
+        raise ValueError("Unknown AI proxy role")
+    app.state.airtrace_ai_proxy_gateway = (
+        await asyncio.to_thread(_docker_bridge_gateway) if enabled and not declared else None
+    )
+
+
+def _startup_gateway(request: Request) -> str | None:
+    # No request-time filesystem IO, including when a lifespan was not run.
+    app = request.scope.get("app")
+    state = getattr(app, "state", None)
+    return getattr(state, "airtrace_ai_proxy_gateway", None)
+
+
 def web_visitor_ip(request: Request) -> str | None:
     declared = os.getenv("WEB_TRUSTED_PROXY_IPS", "").strip()
     if declared:
         networks = parse_proxy_networks(declared.split(","))
     elif os.getenv("WEB_TRUST_PROXY_DOCKER_GATEWAY", "false").lower() == "true":
-        gateway = _docker_bridge_gateway()
+        gateway = _startup_gateway(request)
         networks = parse_proxy_networks([gateway]) if gateway else []
     else:
         networks = []
@@ -147,7 +184,7 @@ def verified_visitor_ip(request: Request) -> str | None:
     return ip
 
 
-def _api_proxy_networks(configured: Iterable | None = None) -> list:
+def _api_proxy_networks(request: Request, configured: Iterable | None = None) -> list:
     from config import config
     # The direct API can also be exposed through the trusted host reverse proxy.
     # These narrowly scoped options affect AI visitor counting only.
@@ -166,7 +203,7 @@ def _api_proxy_networks(configured: Iterable | None = None) -> list:
     if legacy:
         return parse_proxy_networks(legacy.split(","))
     if os.getenv("AI_API_TRUST_PROXY_DOCKER_GATEWAY", "false").lower() == "true":
-        gateway = _docker_bridge_gateway()
+        gateway = _startup_gateway(request)
         return parse_proxy_networks([gateway]) if gateway else []
     return []
 
@@ -178,11 +215,20 @@ def consultation_client_key(request: Request, networks: Iterable | None = None) 
     if cached is not None:
         return cached
     ip = verified_visitor_ip(request)
+    request.state.airtrace_ai_identity_verified = ip is not None
     if ip is None:
-        ip = _trusted_client_ip(request, _api_proxy_networks(networks))
+        ip = _trusted_client_ip(request, _api_proxy_networks(request, networks))
     # Persistent raw visitor IPs never enter the AI rate buckets. A process
     # random key is used only if a deployment has no suitable shared secret.
     key = _signing_key() or _HASH_KEY
     bucket = hmac.new(key, f"airtrace:ai-rate-bucket:v1\n{ip or 'unknown'}".encode("ascii"), hashlib.sha256).hexdigest()
     request.state.airtrace_ai_client_key = bucket
     return bucket
+
+
+def consultation_remote_allowed(request: Request) -> bool:
+    """An unsigned SSR hop is local-only; the marker can never grant trust."""
+    if SSR_PROXY_HEADER not in request.headers:
+        return True
+    consultation_client_key(request)
+    return bool(request.state.airtrace_ai_identity_verified)

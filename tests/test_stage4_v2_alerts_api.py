@@ -188,3 +188,23 @@ async def test_stage4_v2_alerts_invalid_key_and_missing_auth_config_use_flat_con
         assert payload["code"] == "SERVICE_UNAVAILABLE"
         assert "message" in payload
         assert "timestamp" in payload
+
+
+@pytest.mark.asyncio
+async def test_stage4_v2_alerts_auth_accepts_rotated_keys_but_not_ai_proxy_secret():
+    """The dedicated AI proxy credential must not change alert authorization."""
+    proxy_secret = "synthetic-ai-proxy-secret-for-tests-only"
+    with _patched_alert_service(), patch.dict("os.environ", {
+        "ALERTS_API_KEY": " legacy-alert-key ",
+        "ALERTS_API_KEYS": "rotated-alert-key, legacy-alert-key, , secondary-alert-key",
+        "AIRTRACE_AI_PROXY_SECRET": proxy_secret,
+    }, clear=False):
+        transport = httpx.ASGITransport(app=main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            for key in ("legacy-alert-key", "rotated-alert-key", "secondary-alert-key"):
+                for headers in ({"X-API-Key": key}, {"Authorization": f"Bearer {key}"}):
+                    result = await client.get("/v2/alerts", headers=headers)
+                    assert result.status_code == 200
+            denied = await client.get("/v2/alerts", headers={"X-API-Key": proxy_secret})
+            assert denied.status_code == 401
+            assert denied.json()["code"] == "UNAUTHORIZED"

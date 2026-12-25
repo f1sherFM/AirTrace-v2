@@ -68,7 +68,7 @@ from application.web import (  # noqa: E402
 )
 from api.v3 import router_without_ai as v3_router  # noqa: E402
 from api.v3.routes import AIConsultRequest, AIConsultResponse  # noqa: E402
-from core.ai_proxy import web_visitor_ip  # noqa: E402
+from core.ai_proxy import prime_ai_proxy_gateway, web_visitor_ip  # noqa: E402
 from core.privacy import is_ai_consult_path  # noqa: E402
 from core.settings import get_cities_mapping  # noqa: E402
 
@@ -78,7 +78,8 @@ air_service = WebAppService()
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(app: FastAPI):
+    await prime_ai_proxy_gateway(app, role="web")
     try:
         yield
     finally:

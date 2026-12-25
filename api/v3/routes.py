@@ -9,7 +9,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from api.v3.schemas import AirQualityDataV3, ForecastResponseV3, ForecastSummary
 from application.queries.cities import CitySearchResponse, search_cities
-from core.ai_proxy import consultation_client_key
+from core.ai_proxy import consultation_client_key, consultation_remote_allowed
 from application.queries.data_quality import as_utc, is_verified_air_quality
 from application.queries.health import query_health, query_liveness, query_readiness
 from application.queries.ranking import NationalOverviewResponse, query_national_ranking
@@ -162,6 +162,7 @@ async def consult_ai_v3(payload: AIConsultRequest, response: Response, request: 
             question=payload.question,
             force_refresh=payload.force_refresh,
             client_key=consultation_client_key(request),
+            allow_remote=consultation_remote_allowed(request),
         )
     except KeyError:
         raise HTTPException(status_code=404, detail="Город не найден в каталоге", headers={"Cache-Control": "no-store"})
@@ -182,7 +183,8 @@ async def consult_ai_get_v3(
         raise HTTPException(400, "Используйте POST для собственного вопроса", headers={"Cache-Control": "no-store"})
     try:
         from application.queries.ai_consult import get_ai_consultation
-        return await get_ai_consultation(city_key=city, question=q, force_refresh=refresh, client_key=consultation_client_key(request))
+        return await get_ai_consultation(city_key=city, question=q, force_refresh=refresh, client_key=consultation_client_key(request),
+                                         allow_remote=consultation_remote_allowed(request))
     except KeyError:
         raise HTTPException(status_code=404, detail="Город не найден в каталоге", headers={"Cache-Control": "no-store"})
 

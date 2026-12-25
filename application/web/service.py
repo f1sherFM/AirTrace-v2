@@ -24,7 +24,7 @@ from core.legacy_runtime import (
     get_telegram_delivery_service,
 )
 from http_transport import create_internal_async_client
-from core.ai_proxy import consultation_identity_headers
+from core.ai_proxy import SSR_PROXY_HEADER, consultation_identity_headers
 from infrastructure.repositories import (
     InMemoryAlertAuditRepository,
     InMemoryAlertDeliveryAttemptRepository,
@@ -274,7 +274,7 @@ class WebAppService:
         try:
             result = await self._request_api(
                 "POST", "/v3/ai/consult", json_body=payload, timeout_seconds=60.0,
-                headers=consultation_identity_headers(visitor_ip),
+                headers={SSR_PROXY_HEADER: "1", **consultation_identity_headers(visitor_ip)},
             )
             if not isinstance(result, dict):
                 raise ValueError("Invalid backend response")

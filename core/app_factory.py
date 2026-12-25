@@ -10,6 +10,7 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from core.privacy import is_ai_consult_path
+from core.ai_proxy import prime_ai_proxy_gateway
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
@@ -130,6 +131,7 @@ async def periodic_history_ingestion(interval_seconds: int = 3600):
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Starting AirTrace RU Backend...")
+    await prime_ai_proxy_gateway(app, role="api")
 
     air_quality_service = AirQualityService()
     set_air_quality_service(air_quality_service)
