@@ -73,6 +73,8 @@ jobs:
             tests/test_property_confidence_scoring.py \
             tests/test_property_privacy_compliance_preservation.py::TestPrivacyCompliancePreservation::test_api_compatibility_preservation_property \
             tests/test_stage1_app_factory.py \
+            tests/test_stage2_history_persistence.py \
+            tests/test_history_ingestion_pipeline.py \
             tests/test_rate_limit_manager_live_instance.py \
             tests/test_medium_priority_fixes.py::TestRateLimitMiddlewareSecurityAndPathMatching \
             tests/test_public_api_v2_docs.py \

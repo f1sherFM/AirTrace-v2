@@ -31,13 +31,20 @@ class AirTraceAIAdvisor:
         daily_limit: Optional[int] = None,
         cache_ttl: Optional[int] = None,
         max_tokens: Optional[int] = None,
+        client_daily_limit: Optional[int] = None,
     ):
         self.api_key = api_key if api_key is not None else os.getenv("GROQ_API_KEY", "")
         self.base_url = (
             base_url if base_url is not None else os.getenv("AI_BASE_URL", "https://api.groq.com/openai/v1")
         ).rstrip("/")
         self.model = model or os.getenv("AI_MODEL", "openai/gpt-oss-120b")
-        self.daily_limit = daily_limit if daily_limit is not None else int(os.getenv("AI_DAILY_RATE_LIMIT", "60"))
+        self.daily_limit = max(
+            0, daily_limit if daily_limit is not None else int(os.getenv("AI_DAILY_RATE_LIMIT", "60"))
+        )
+        self.client_daily_limit = max(0, min(
+            self.daily_limit,
+            client_daily_limit if client_daily_limit is not None else int(os.getenv("AI_PER_CLIENT_DAILY_LIMIT", "10"))
+        ))
         # Cache TTL default is 300 seconds (5 minutes) for non-forced requests.
         # User interactive clicks explicitly send force_refresh=True for fresh generations.
         self.cache_ttl = cache_ttl if cache_ttl is not None else int(os.getenv("AI_CACHE_TTL_SECONDS", "300"))
@@ -45,6 +52,7 @@ class AirTraceAIAdvisor:
         self.max_tokens = max_tokens if max_tokens is not None else int(os.getenv("AI_MAX_TOKENS", "1200"))
         self._cache: OrderedDict[str, Tuple[float, Dict[str, Any]]] = OrderedDict()
         self._requests: deque[float] = deque()
+        self._client_requests: dict[str, deque[float]] = {}
 
     def _has_secure_provider_url(self) -> bool:
         """Do not transmit credentials or questions to non-HTTPS/ambiguous URLs."""
@@ -60,12 +68,23 @@ class AirTraceAIAdvisor:
             and not url.fragment
         )
 
-    def _clean_rate_limiter(self, now: float) -> int:
-        """Purge attempts older than 24h; the quota is per server process."""
+    def _clean_rate_limiter(self, now: float, client_bucket: Optional[str] = None) -> int:
+        """Purge expired attempts and report the stricter process/client allowance."""
         cutoff = now - 86400.0
         while self._requests and self._requests[0] <= cutoff:
             self._requests.popleft()
-        return max(0, self.daily_limit - len(self._requests))
+        for key, attempts in list(self._client_requests.items()):
+            while attempts and attempts[0] <= cutoff:
+                attempts.popleft()
+            if not attempts:
+                del self._client_requests[key]
+        global_remaining = max(0, self.daily_limit - len(self._requests))
+        if client_bucket is None:
+            return global_remaining
+        client_remaining = max(
+            0, self.client_daily_limit - len(self._client_requests.get(client_bucket, ()))
+        )
+        return min(global_remaining, client_remaining)
 
     @staticmethod
     def _make_cache_key(city_key: str, report: CardioAnalysisReport) -> str:
@@ -88,13 +107,22 @@ class AirTraceAIAdvisor:
         report: CardioAnalysisReport,
         user_question: Optional[str] = None,
         force_refresh: bool = False,
+        client_key: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Generate informational advice; deterministic risk restrictions take precedence."""
+        """Generate informational advice with a global and visitor-specific provider budget.
+
+        Public callers supply an opaque visitor bucket. The bucket is rehashed
+        before storage, never logged or sent to the remote model.
+        """
         if user_question is not None and len(user_question) > 1000:
             raise ValueError("Question is too long")
         now = time.monotonic()
         cache_key = self._make_cache_key(city_key, report) if not user_question else None
-        remaining = self._clean_rate_limiter(now)
+        client_bucket = (
+            hashlib.sha256(client_key.encode("utf-8")).hexdigest()
+            if client_key is not None else None
+        )
+        remaining = self._clean_rate_limiter(now, client_bucket)
 
         if not force_refresh and cache_key is not None and cache_key in self._cache:
             cached_at, cached_data = self._cache[cache_key]
@@ -108,7 +136,7 @@ class AirTraceAIAdvisor:
                 "verdict": text,
                 "model": model,
                 "cached": False,
-                "remaining_daily": self._clean_rate_limiter(time.monotonic()),
+                "remaining_daily": self._clean_rate_limiter(time.monotonic(), client_bucket),
                 "generated_at": datetime.now(timezone.utc).isoformat(),
             }
 
@@ -148,12 +176,18 @@ class AirTraceAIAdvisor:
             )
 
         if remaining <= 0:
-            logger.warning("AirTrace AI daily rate limit reached (%d attempts).", self.daily_limit)
-            return fallback(" (limit reached)")
+            logger.debug("AirTrace AI provider attempt allowance exhausted.")
+            return fallback(
+                " (limit reached)", message="Лимит внешних консультаций исчерпан.\n\n",
+            )
 
         # Reserve synchronously before the first await. Concurrent calls and
         # failed/timeout requests still consume capacity (they may be billed).
         self._requests.append(now)
+        if client_bucket is not None:
+            # At most one key per remote attempt can exist during the rolling
+            # window; rejected/cached requests never grow this dictionary.
+            self._client_requests.setdefault(client_bucket, deque()).append(now)
         provider_attempted = False
         try:
             async with httpx.AsyncClient(

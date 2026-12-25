@@ -1,8 +1,8 @@
 /** AirTrace service worker: cache public static assets, never live or private data. */
-const CACHE_NAME = 'airtrace-static-v3.6.3';
+const CACHE_NAME = 'airtrace-static-v3.6.4';
 const PRECACHE_ASSETS = [
     '/static/style.css',
-    '/static/js/airtrace_v3.js?v=3.6.3',
+    '/static/js/airtrace_v3.js?v=3.6.4',
     '/static/favicon.svg',
     '/static/manifest.json'
 ];

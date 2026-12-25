@@ -178,7 +178,12 @@ class PrivacyMiddleware(BaseHTTPMiddleware):
             await self._log_error_safely(request, e)
             
             # Возврат санитизированного ответа об ошибке
-            return await self._create_safe_error_response(e)
+            fallback = await self._create_safe_error_response(e)
+            if is_ai_consult_path(request.url.path):
+                fallback.headers["Cache-Control"] = "no-store"
+                fallback.headers["X-AirTrace-API-Version"] = "3"
+                fallback.headers["X-AirTrace-Contract"] = "v3-public"
+            return fallback
     
     async def _log_request_safely(self, request: Request):
         """Безопасное логирование запроса без координат"""

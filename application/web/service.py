@@ -24,6 +24,7 @@ from core.legacy_runtime import (
     get_telegram_delivery_service,
 )
 from http_transport import create_internal_async_client
+from core.ai_proxy import consultation_identity_headers
 from infrastructure.repositories import (
     InMemoryAlertAuditRepository,
     InMemoryAlertDeliveryAttemptRepository,
@@ -266,12 +267,15 @@ class WebAppService:
     ) -> Any:
         return await self._request_api(method, path, params=params, headers=None)
 
-    async def get_ai_consultation(self, *, payload: dict[str, Any]) -> dict[str, Any]:
+    async def get_ai_consultation(self, *, payload: dict[str, Any], visitor_ip: str | None = None) -> dict[str, Any]:
         """Use the one backend AI service and its quota; never instantiate a second provider."""
         if not self._alerts_api_base_url:
             raise HTTPException(status_code=503, detail="Сервис консультаций недоступен")
         try:
-            result = await self._request_api("POST", "/v3/ai/consult", json_body=payload, timeout_seconds=60.0)
+            result = await self._request_api(
+                "POST", "/v3/ai/consult", json_body=payload, timeout_seconds=60.0,
+                headers=consultation_identity_headers(visitor_ip),
+            )
             if not isinstance(result, dict):
                 raise ValueError("Invalid backend response")
             return result

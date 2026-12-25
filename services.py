@@ -420,7 +420,7 @@ class AirQualityService:
                 health_warnings=health_warnings,
                 metadata=ResponseMetadata(
                     data_source="fallback",
-                    freshness="stale",
+                    freshness="unknown" if freshness == "unknown" else "stale",
                     confidence=confidence_score,
                     confidence_explanation=confidence_reason,
                     fallback_used=True,

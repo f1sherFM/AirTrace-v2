@@ -16,6 +16,8 @@ async def get_ai_consultation(
     city_key: str,
     question: Optional[str] = None,
     force_refresh: bool = False,
+    *,
+    client_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Retrieve cardio telemetry for a city and generate AI consultation."""
     cities_map = get_cities_mapping()
@@ -32,6 +34,7 @@ async def get_ai_consultation(
         report=report,
         user_question=question,
         force_refresh=force_refresh,
+        client_key=client_key,
     )
 
     return {

@@ -3,7 +3,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.api
-    command: uvicorn main:app --host 0.0.0.0 --port 8000
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --no-proxy-headers
     environment:
       PERFORMANCE_REDIS_ENABLED: "true"
       REDIS_HOST: redis
@@ -20,6 +20,10 @@ services:
       AI_BASE_URL: ${AI_BASE_URL:-https://api.groq.com/openai/v1}
       AI_MODEL: ${AI_MODEL:-openai/gpt-oss-120b}
       AI_DAILY_RATE_LIMIT: ${AI_DAILY_RATE_LIMIT:-60}
+      AI_PER_CLIENT_DAILY_LIMIT: ${AI_PER_CLIENT_DAILY_LIMIT:-10}
+      AI_API_TRUSTED_PROXY_IPS: ${AI_API_TRUSTED_PROXY_IPS:-}
+      AI_API_TRUST_PROXY_DOCKER_GATEWAY: ${AI_API_TRUST_PROXY_DOCKER_GATEWAY:-true}
+      AIRTRACE_AI_PROXY_SECRET: ${AIRTRACE_AI_PROXY_SECRET:-}
       AI_CACHE_TTL_SECONDS: ${AI_CACHE_TTL_SECONDS:-300}
       AI_MAX_TOKENS: ${AI_MAX_TOKENS:-1200}
       SENTRY_DSN: ${SENTRY_DSN:-}
@@ -42,9 +46,12 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.api
-    command: sh -c "cd /app/web && uvicorn web_app:app --host 0.0.0.0 --port 3000"
+    command: sh -c "cd /app/web && uvicorn web_app:app --host 0.0.0.0 --port 3000 --no-proxy-headers"
     environment:
       API_BASE_URL: http://api:8000
+      AIRTRACE_AI_PROXY_SECRET: ${AIRTRACE_AI_PROXY_SECRET:-}
+      WEB_TRUSTED_PROXY_IPS: ${WEB_TRUSTED_PROXY_IPS:-}
+      WEB_TRUST_PROXY_DOCKER_GATEWAY: ${WEB_TRUST_PROXY_DOCKER_GATEWAY:-true}
       PYTHONPATH: /app
       ALERTS_API_KEY: ${ALERTS_API_KEY}
       SENTRY_DSN: ${SENTRY_DSN:-}

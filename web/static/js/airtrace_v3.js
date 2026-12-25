@@ -1432,6 +1432,9 @@
 
         async function triggerAiConsult(questionText) {
             if (pendingConsult) return;
+            // Do not attribute an error or the next request to a previous model.
+            if (responseModel) responseModel.textContent = 'Результат консультации';
+            if (responseMeta) responseMeta.textContent = '';
             if (questionText && questionText.length > 1000) {
                 if (responseBox && responseText) {
                     responseText.textContent = 'Вопрос должен содержать не более 1000 символов.';
@@ -1474,7 +1477,7 @@
                 if (responseBox && responseText) {
                     if (data.city_key !== cityKey) throw new Error('City mismatch');
                     responseText.innerHTML = renderMarkdown(data.verdict || '');
-                    if (responseModel) responseModel.textContent = data.model || 'AirTrace AI';
+                    if (responseModel) responseModel.textContent = data.model ? `Модель / правила: ${data.model}` : 'Результат консультации';
                     if (responseMeta) {
                         const cacheTag = data.cached ? ' [кэш]' : '';
                         responseMeta.textContent = (data.generated_at || '') + cacheTag;

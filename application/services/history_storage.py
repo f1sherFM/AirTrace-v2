@@ -4,13 +4,35 @@ from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
+import logging
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 from application.services.anomaly_detection import HourlyAnomalyDetector
 from application.repositories.history import HistoryRepository, LocationRepository, LocationRecord
 from config import config
-from schemas import AirQualityData, DataSource, HistoricalSnapshotRecord, HistorySortOrder, PollutantData, ResponseMetadata
+from schemas import AirQualityData, DataSource, HistoricalSnapshotRecord, HistoryFreshness, HistorySortOrder, PollutantData, ResponseMetadata
+
+logger = logging.getLogger(__name__)
+
+
+def observation_history_freshness(data: AirQualityData) -> Optional[HistoryFreshness]:
+    """Qualify the observation time before assigning it a historical hour.
+
+    The current endpoint may return a reception time and freshness=unknown
+    for raw telemetry without a verified provider timestamp. Do not turn that
+    into a historical observation, or widen the history API's freshness enum.
+    """
+    try:
+        freshness = HistoryFreshness(data.metadata.freshness)
+    except ValueError:
+        return None
+    timestamp = data.timestamp
+    if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+        return None
+    if timestamp.astimezone(timezone.utc) > datetime.now(timezone.utc) + timedelta(minutes=5):
+        return None
+    return freshness
 
 
 def build_snapshot_dedupe_key(
@@ -146,6 +168,11 @@ class HistoryPersistenceService:
         city_code: Optional[str] = None,
         source_chain: Optional[dict[str, object]] = None,
     ) -> bool:
+        """Persist a time-qualified observation; return False for skipped/duplicate data."""
+        freshness = observation_history_freshness(data)
+        if freshness is None:
+            logger.warning("Historical observation skipped: provider observation time is unverified")
+            return False
         snapshot_hour_utc = truncate_to_hour(data.timestamp)
         dedupe_key = build_snapshot_dedupe_key(
             city_code=city_code,
@@ -163,7 +190,7 @@ class HistoryPersistenceService:
             aqi=data.aqi.value,
             pollutants=PollutantData(**data.pollutants.model_dump()),
             data_source=DataSource(metadata.data_source),
-            freshness=data.metadata.freshness,
+            freshness=freshness,
             confidence=metadata.confidence,
             metadata=metadata,
         )

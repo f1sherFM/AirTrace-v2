@@ -12,7 +12,7 @@ function loadWorker({ fetchImpl = async () => { throw new Error('offline'); } } 
         URL, Response, fetch: fetchImpl,
         self: { location: { origin: 'https://airtrace.test' }, addEventListener: (name, fn) => { handlers[name] = fn; },
             skipWaiting: async () => {}, clients: { claim: async () => {} } },
-        caches: { open: async () => cache, keys: async () => ['other-app-cache', 'airtrace-v3.3-cache-v1', 'airtrace-static-v3.6.1', 'airtrace-static-v3.6.2', 'airtrace-static-v3.6.3'], delete: async key => deleted.push(key) },
+        caches: { open: async () => cache, keys: async () => ['other-app-cache', 'airtrace-v3.3-cache-v1', 'airtrace-static-v3.6.1', 'airtrace-static-v3.6.2', 'airtrace-static-v3.6.3', 'airtrace-static-v3.6.4'], delete: async key => deleted.push(key) },
     });
     function event(url, options = {}) {
         let response;
@@ -44,10 +44,10 @@ test('SW migrates only its own caches and precaches static assets, not dynamic p
     sw.handlers.install({ waitUntil: p => { completion = p; } });
     await completion;
     assert.ok(sw.preloaded.every(asset => asset.startsWith('/static/')));
-    assert.ok(sw.preloaded.includes('/static/js/airtrace_v3.js?v=3.6.3'));
+    assert.ok(sw.preloaded.includes('/static/js/airtrace_v3.js?v=3.6.4'));
     sw.handlers.activate({ waitUntil: p => { completion = p; } });
     await completion;
-    assert.deepEqual(sw.deleted, ['airtrace-v3.3-cache-v1', 'airtrace-static-v3.6.1', 'airtrace-static-v3.6.2']);
+    assert.deepEqual(sw.deleted, ['airtrace-v3.3-cache-v1', 'airtrace-static-v3.6.1', 'airtrace-static-v3.6.2', 'airtrace-static-v3.6.3']);
 });
 
 function element(attrs = {}) {
@@ -124,6 +124,14 @@ test('AI consultation is single-flight, uses server quota and escapes model cont
     assert.match(elements['ai-response-text'].innerHTML, /&lt;img/);
     assert.doesNotMatch(elements['ai-response-text'].innerHTML, /<img/);
     assert.equal(elements['ai-quota-badge'].textContent, 'Осталось в сервисе: 3');
+    assert.equal(elements['ai-response-model'].textContent, 'Модель / правила: test');
+    button.events.click();
+    assert.equal(elements['ai-response-model'].textContent, 'Результат консультации');
+    assert.equal(elements['ai-response-meta'].textContent, '');
+    resolve({ok: false, status: 503});
+    await new Promise(r => setImmediate(r));
+    assert.equal(elements['ai-response-model'].textContent, 'Результат консультации');
+    assert.match(elements['ai-response-text'].textContent, /недоступны/);
 });
 
 

@@ -13,6 +13,7 @@ from typing import Callable, Optional, Union, Any
 import json
 
 from core.privacy import is_ai_consult_path
+from core.ai_proxy import consultation_client_key
 
 from fastapi import FastAPI, Request, Response, HTTPException
 from fastapi.responses import JSONResponse
@@ -335,14 +336,16 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         
         # Extract client information
-        client_ip = self._extract_client_ip(request)
-        user_agent = self._extract_user_agent(request)
         endpoint = request.url.path
+        is_consult = is_ai_consult_path(endpoint)
+        client_ip = (consultation_client_key(request, self.trusted_proxy_networks)
+                     if is_consult else self._extract_client_ip(request))
+        user_agent = self._extract_user_agent(request)
         policy_category = self.rate_limiter.get_endpoint_category(endpoint, request.method)
         policy_name = policy_category.value
         
         # ✅ FIX #8: Check IP-based rate limit first
-        ip_allowed, ip_retry_after = self._check_ip_rate_limit(client_ip, ai_consult=is_ai_consult_path(endpoint))
+        ip_allowed, ip_retry_after = self._check_ip_rate_limit(client_ip, ai_consult=is_consult)
         if not ip_allowed:
             self.total_requests += 1
             self.blocked_requests += 1
@@ -350,7 +353,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return self._create_ip_rate_limit_response(client_ip, ip_retry_after, endpoint)
         
         # Use custom identifier if provided
-        if self.custom_identifier:
+        if self.custom_identifier and not is_consult:
             try:
                 identifier_info = self.custom_identifier(request)
                 # Custom identifier should return IP or IP:user_agent format

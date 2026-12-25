@@ -68,6 +68,7 @@ from application.web import (  # noqa: E402
 )
 from api.v3 import router_without_ai as v3_router  # noqa: E402
 from api.v3.routes import AIConsultRequest, AIConsultResponse  # noqa: E402
+from core.ai_proxy import web_visitor_ip  # noqa: E402
 from core.privacy import is_ai_consult_path  # noqa: E402
 from core.settings import get_cities_mapping  # noqa: E402
 
@@ -107,7 +108,13 @@ async def add_charset_to_html(request: Request, call_next):
     if is_consult and request.url.path not in {"/v3/ai/consult", "/v3/ai/consult/"}:
         # Do not let Starlette redirect a URL containing private question text.
         return JSONResponse(status_code=400, content={"detail": "Некорректный путь консультации"}, headers={"Cache-Control": "no-store"})
-    response = await call_next(request)
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        if not is_consult:
+            raise
+        logger.error("AI consultation failed (%s)", type(exc).__name__)
+        return JSONResponse(status_code=500, content={"detail": "Сервис консультаций недоступен"}, headers={"Cache-Control": "no-store"})
     content_type = response.headers.get("content-type", "")
     if "text/html" in content_type:
         if "charset" not in content_type:
@@ -127,9 +134,11 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
     return await request_validation_exception_handler(request, exc)
 
 
-async def _proxy_ai_consultation(payload: AIConsultRequest) -> AIConsultResponse:
+async def _proxy_ai_consultation(payload: AIConsultRequest, request: Request) -> AIConsultResponse:
     try:
-        result = await air_service.get_ai_consultation(payload=payload.model_dump(mode="json"))
+        visitor_ip = web_visitor_ip(request)
+        kwargs = {"visitor_ip": visitor_ip} if visitor_ip is not None else {}
+        result = await air_service.get_ai_consultation(payload=payload.model_dump(mode="json"), **kwargs)
         return AIConsultResponse.model_validate(result)
     except ValidationError:
         raise HTTPException(status_code=503, detail="Сервис консультаций недоступен") from None
@@ -137,20 +146,21 @@ async def _proxy_ai_consultation(payload: AIConsultRequest) -> AIConsultResponse
 
 @app.post("/v3/ai/consult/", response_model=AIConsultResponse, include_in_schema=False)
 @app.post("/v3/ai/consult", response_model=AIConsultResponse)
-async def consult_ai_proxy(payload: AIConsultRequest):
-    return await _proxy_ai_consultation(payload)
+async def consult_ai_proxy(payload: AIConsultRequest, request: Request):
+    return await _proxy_ai_consultation(payload, request)
 
 
 @app.get("/v3/ai/consult/", response_model=AIConsultResponse, include_in_schema=False)
 @app.get("/v3/ai/consult", response_model=AIConsultResponse)
 async def consult_ai_proxy_get(
+    request: Request,
     city: str = Query("moscow", max_length=100),
     q: Optional[str] = Query(None, max_length=1000),
     refresh: bool = Query(False),
 ):
     if q is not None:
         raise HTTPException(status_code=400, detail="Используйте POST для собственного вопроса")
-    return await _proxy_ai_consultation(AIConsultRequest(city_key=city, force_refresh=refresh))
+    return await _proxy_ai_consultation(AIConsultRequest(city_key=city, force_refresh=refresh), request)
 
 
 @app.get("/sw.js")

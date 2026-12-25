@@ -14,6 +14,7 @@ from application.web import pages
 from application.web.service import WebAppService
 from core.settings import get_cities_mapping
 from web import web_app
+from tests.v3_ssr_fixtures import stub_v3_ssr_telemetry  # noqa: F401
 
 
 def current_payload(*, aqi=80, stale=False, forecast=False, timestamp=None):
@@ -266,3 +267,20 @@ def test_ranking_smallest_aqi_is_not_claimed_clean_and_rejects_bad_css_color(web
     assert 'style="color: #FF0000">160' in response.text
     assert 'style="color: #FFFFFF">160' in response.text
     assert "badCSS" not in response.text
+
+
+@pytest.mark.parametrize("route", ["/city/moscow", "/running/novosibirsk"])
+def test_ai_disclosure_identifies_configured_recipient_without_claiming_default_provider(route, stub_v3_ssr_telemetry):
+    """Both UI surfaces disclose all transmitted inputs before any submit control."""
+    response = TestClient(web_app.app).get(route)
+    assert response.status_code == 200
+    component = response.text.split('id="ai-advisor-container"', 1)[1].split('</section>', 1)[0]
+    disclosure = component.index("настроенному внешнему ИИ-провайдеру")
+    assert disclosure < component.index('class="ai-preset-btn')
+    assert disclosure < component.index('id="ai-consult-form"')
+    assert "выбранный город, данные о погоде и качестве воздуха и текст вопроса могут быть переданы" in component
+    assert "локальный справочный анализ" in component
+    assert "Не указывайте персональные сведения или медицинские данные" in component
+    assert "Groq" not in component and "gpt-oss-120b" not in component
+    assert "Результат консультации" in component
+    assert "AirTrace обрабатывает запрос" in component
