@@ -14,8 +14,11 @@ from typing import Any, Optional
 from urllib.parse import urlencode
 
 import uvicorn
-from fastapi import FastAPI, Form, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
+from fastapi import FastAPI, Form, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from pydantic import ValidationError
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -35,8 +38,10 @@ if str(ROOT_DIR) not in sys.path:
 from core.env import load_repo_env  # noqa: E402
 
 load_repo_env(root_dir=ROOT_DIR)
+from core.access_logging import configure_access_log_privacy  # noqa: E402
 from core.sentry import init_sentry  # noqa: E402
 
+configure_access_log_privacy()
 init_sentry(app_role="web")
 
 from application.web import (  # noqa: E402
@@ -46,6 +51,7 @@ from application.web import (  # noqa: E402
     build_compare_page_context,
     build_history_page_context,
     build_index_context,
+    build_running_page_context,
     build_trends_page_context,
     create_csv_export,
     create_json_export,
@@ -60,6 +66,10 @@ from application.web import (  # noqa: E402
     translate_source,
     translate_trend,
 )
+from api.v3 import router_without_ai as v3_router  # noqa: E402
+from api.v3.routes import AIConsultRequest, AIConsultResponse  # noqa: E402
+from core.ai_proxy import prime_ai_proxy_gateway, web_visitor_ip  # noqa: E402
+from core.privacy import is_ai_consult_path  # noqa: E402
 from core.settings import get_cities_mapping  # noqa: E402
 
 
@@ -68,32 +78,114 @@ air_service = WebAppService()
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
+async def lifespan(app: FastAPI):
+    await prime_ai_proxy_gateway(app, role="web")
     try:
         yield
     finally:
         await air_service.close()
 
 
+WEB_DIR = Path(__file__).resolve().parent
+_templates_dir = WEB_DIR / "templates" if (WEB_DIR / "templates").exists() else Path("templates")
+_static_dir = WEB_DIR / "static" if (WEB_DIR / "static").exists() else Path("static")
+
 app = FastAPI(title="AirTrace RU Web Interface", lifespan=lifespan)
 logger = logging.getLogger(__name__)
-templates = Jinja2Templates(directory="templates")
+templates = Jinja2Templates(directory=str(_templates_dir))
 templates.env.globals["encoding"] = "utf-8"
 templates.env.globals["format_time"] = format_time
 templates.env.globals["translate_api_status"] = translate_api_status
 templates.env.globals["translate_source"] = translate_source
 templates.env.globals["translate_freshness"] = translate_freshness
 templates.env.globals["translate_trend"] = translate_trend
-app.mount("/static", StaticFiles(directory="static"), name="static")
+app.mount("/static", StaticFiles(directory=str(_static_dir)), name="static")
+app.include_router(v3_router)
 
 
 @app.middleware("http")
 async def add_charset_to_html(request: Request, call_next):
-    response = await call_next(request)
+    is_consult = is_ai_consult_path(request.url.path)
+    if is_consult and request.url.path not in {"/v3/ai/consult", "/v3/ai/consult/"}:
+        # Do not let Starlette redirect a URL containing private question text.
+        return JSONResponse(status_code=400, content={"detail": "Некорректный путь консультации"}, headers={"Cache-Control": "no-store"})
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        if not is_consult:
+            raise
+        logger.error("AI consultation failed (%s)", type(exc).__name__)
+        return JSONResponse(status_code=500, content={"detail": "Сервис консультаций недоступен"}, headers={"Cache-Control": "no-store"})
     content_type = response.headers.get("content-type", "")
-    if "text/html" in content_type and "charset" not in content_type:
-        response.headers["content-type"] = "text/html; charset=utf-8"
+    if "text/html" in content_type:
+        if "charset" not in content_type:
+            response.headers["content-type"] = "text/html; charset=utf-8"
+        # Risk verdicts and private alert settings must never be replayed as current.
+        response.headers["Cache-Control"] = "no-store"
+    if is_consult or request.url.path.startswith("/api/alerts/"):
+        response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError):
+    if is_ai_consult_path(request.url.path):
+        # Pydantic's default error details contain the raw question input.
+        return JSONResponse(status_code=422, content={"detail": "Некорректный запрос консультации"}, headers={"Cache-Control": "no-store"})
+    return await request_validation_exception_handler(request, exc)
+
+
+async def _proxy_ai_consultation(payload: AIConsultRequest, request: Request) -> AIConsultResponse:
+    try:
+        visitor_ip = web_visitor_ip(request)
+        kwargs = {"visitor_ip": visitor_ip} if visitor_ip is not None else {}
+        result = await air_service.get_ai_consultation(payload=payload.model_dump(mode="json"), **kwargs)
+        return AIConsultResponse.model_validate(result)
+    except ValidationError:
+        raise HTTPException(status_code=503, detail="Сервис консультаций недоступен") from None
+
+
+@app.post("/v3/ai/consult/", response_model=AIConsultResponse, include_in_schema=False)
+@app.post("/v3/ai/consult", response_model=AIConsultResponse)
+async def consult_ai_proxy(payload: AIConsultRequest, request: Request):
+    return await _proxy_ai_consultation(payload, request)
+
+
+@app.get("/v3/ai/consult/", response_model=AIConsultResponse, include_in_schema=False)
+@app.get("/v3/ai/consult", response_model=AIConsultResponse)
+async def consult_ai_proxy_get(
+    request: Request,
+    city: str = Query("moscow", max_length=100),
+    q: Optional[str] = Query(None, max_length=1000),
+    refresh: bool = Query(False),
+):
+    if q is not None:
+        raise HTTPException(status_code=400, detail="Используйте POST для собственного вопроса")
+    return await _proxy_ai_consultation(AIConsultRequest(city_key=city, force_refresh=refresh), request)
+
+
+@app.get("/sw.js")
+async def service_worker():
+    sw_path = _static_dir / "sw.js"
+    if not sw_path.exists():
+        raise HTTPException(status_code=404, detail="Service worker not found")
+    return FileResponse(
+        path=sw_path,
+        media_type="application/javascript",
+        headers={"Service-Worker-Allowed": "/", "Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/manifest.json")
+async def web_manifest():
+    manifest_path = _static_dir / "manifest.json"
+    if not manifest_path.exists():
+        raise HTTPException(status_code=404, detail="Manifest not found")
+    return FileResponse(
+        path=manifest_path,
+        media_type="application/manifest+json",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
 
 def _render_city_error(request: Request, city: dict[str, Any], error_message: str):
     return templates.TemplateResponse(
@@ -343,6 +435,29 @@ async def trends_custom_page(
     return templates.TemplateResponse(request, "trends.html", context)
 
 
+@app.get("/running", response_class=UTF8HTMLResponse)
+async def running_default_page(request: Request, city: Optional[str] = Query(None)):
+    """Outdoor cardio & running/walking analysis page (AirTrace v3.5)."""
+    city_key = (city or "moscow").strip().lower()
+    context = await build_running_page_context(
+        request=request,
+        service=air_service,
+        city_key=city_key,
+    )
+    return templates.TemplateResponse(request, "running.html", context)
+
+
+@app.get("/running/{city_slug}", response_class=UTF8HTMLResponse)
+async def running_city_page(request: Request, city_slug: str):
+    """Outdoor cardio & running/walking analysis page for specific city (AirTrace v3.5)."""
+    context = await build_running_page_context(
+        request=request,
+        service=air_service,
+        city_key=city_slug,
+    )
+    return templates.TemplateResponse(request, "running.html", context)
+
+
 @app.get("/compare", response_class=UTF8HTMLResponse)
 async def compare_cities_page(request: Request, cities: str = Query("moscow,spb")):
     city_keys = [value.strip().lower() for value in cities.split(",") if value.strip()]
@@ -501,6 +616,12 @@ async def alert_settings_test_delivery(rule_id: str):
         logger.exception("Failed to send test alert from SSR UI")
         query = urlencode({"status": "error", "message": "Не удалось выполнить тестовую отправку."})
     return RedirectResponse(url=f"/alerts/settings?{query}", status_code=303)
+
+
+@app.get("/v3/cities")
+async def v3_cities_web(q: Optional[str] = Query(None), limit: int = Query(100, ge=1, le=100)):
+    from application.queries.cities import search_cities
+    return search_cities(query=q, limit=limit)
 
 
 @app.get("/api/health")

@@ -46,7 +46,7 @@ async def history_runtime(tmp_path: Path):
 
 def _sample_air_quality() -> AirQualityData:
     return AirQualityData(
-        timestamp=datetime.now(timezone.utc).replace(minute=15, second=0, microsecond=0),
+        timestamp=datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0),
         location=LocationInfo(latitude=55.7558, longitude=37.6176),
         aqi=AQIInfo(value=85, category="Умеренное", color="#FFFF00", description="Качество воздуха приемлемо"),
         pollutants=PollutantData(pm2_5=25.4, pm10=45.2, no2=35.1, so2=12.3, o3=85.7),

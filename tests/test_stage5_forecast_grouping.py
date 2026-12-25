@@ -23,7 +23,18 @@ def _forecast_payload(lat: float, lon: float, hours: int) -> list[dict]:
 
 
 @pytest.mark.asyncio
-async def test_stage5_forecast_renders_grouped_by_day_for_48h():
+async def test_stage5_forecast_renders_grouped_by_day_for_48h(monkeypatch):
+    from application.web import pages
+    class FrozenClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            frozen = datetime(2026, 3, 29, 0, 0, tzinfo=timezone.utc)
+            return frozen.astimezone(tz) if tz else frozen.replace(tzinfo=None)
+    monkeypatch.setattr(pages, "datetime", FrozenClock)
+    async def _fake_health():
+        return {"status": "healthy", "reachable": True}
+    monkeypatch.setattr(web_app.air_service, "check_health", _fake_health)
+
     original_current = web_app.air_service.get_current_data
     original_forecast = web_app.air_service.get_forecast_data
     original_history = web_app.air_service.get_history_data

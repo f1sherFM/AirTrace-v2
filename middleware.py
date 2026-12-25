@@ -9,6 +9,8 @@ import logging
 import re
 import json
 from typing import Dict, Any, Optional, List
+from core.privacy import is_ai_consult_path
+
 from fastapi import Request, Response
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -176,12 +178,17 @@ class PrivacyMiddleware(BaseHTTPMiddleware):
             await self._log_error_safely(request, e)
             
             # Возврат санитизированного ответа об ошибке
-            return await self._create_safe_error_response(e)
+            fallback = await self._create_safe_error_response(e)
+            if is_ai_consult_path(request.url.path):
+                fallback.headers["Cache-Control"] = "no-store"
+                fallback.headers["X-AirTrace-API-Version"] = "3"
+                fallback.headers["X-AirTrace-Contract"] = "v3-public"
+            return fallback
     
     async def _log_request_safely(self, request: Request):
         """Безопасное логирование запроса без координат"""
         # Получаем параметры запроса
-        query_params = dict(request.query_params)
+        query_params = {} if is_ai_consult_path(request.url.path) else dict(request.query_params)
         
         # Удаляем координаты из параметров для логирования
         safe_params = self._filter_coordinates_from_params(query_params)
@@ -277,6 +284,9 @@ class PrivacyMiddleware(BaseHTTPMiddleware):
     async def _log_error_safely(self, request: Request, error: Exception):
         """Безопасное логирование ошибок без координат"""
         # Получаем информацию о запросе без координат
+        if is_ai_consult_path(request.url.path):
+            self.privacy_logger.error("AI consultation failed - %s", type(error).__name__)
+            return
         safe_params = self._filter_coordinates_from_params(dict(request.query_params))
         
         # Получаем traceback без чувствительных данных

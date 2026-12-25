@@ -24,6 +24,7 @@ class EndpointCategory(Enum):
     BATCH_REQUESTS = "batch"
     ALERTS_READ = "alerts-read"
     ALERTS_WRITE = "alerts-write"
+    AI_CONSULT = "ai-consult"
     HEALTH_CHECKS = "health"
     METRICS = "metrics"
     DEFAULT = "default"

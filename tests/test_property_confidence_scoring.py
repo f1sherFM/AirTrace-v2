@@ -150,3 +150,18 @@ def test_confidence_source_priority_order(source_available, cache_age_seconds, f
         )
     )
     assert score_live >= score_historical >= score_forecast >= score_fallback
+
+
+def test_confidence_explanation_unavailable_never_claims_no_errors():
+    _, explanation = calculate_confidence(ConfidenceInputs("live", False, 900, False))
+    assert "основной источник недоступен" in explanation
+    assert "без сбоев" not in explanation
+    assert "≤ 15 мин" in explanation
+
+
+def test_confidence_explanation_freshness_boundary():
+    _, fresh = calculate_confidence(ConfidenceInputs("live", True, 900, False))
+    _, older = calculate_confidence(ConfidenceInputs("live", True, 901, False))
+    assert "данные свежие" in fresh
+    assert "данные свежие" not in older
+    assert "без сбоев" in fresh

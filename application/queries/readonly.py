@@ -41,6 +41,17 @@ def get_root_payload() -> dict[str, object]:
     }
 
 
+def _degraded_air_quality(payload: dict) -> AirQualityData:
+    """Keep the existing wire schema, but never present degraded data as fresh."""
+    data = AirQualityData(**payload)
+    metadata = data.metadata.model_copy(update={
+        "data_source": "fallback", "freshness": "stale", "fallback_used": True,
+        "confidence": min(data.metadata.confidence, 0.4),
+        "confidence_explanation": "Served during upstream service degradation",
+    })
+    return AirQualityData.model_validate({**data.model_dump(), "metadata": metadata})
+
+
 async def query_current_air_quality(lat: float, lon: float) -> AirQualityData:
     try:
         history_ingestion_pipeline = get_history_ingestion_pipeline()
@@ -70,12 +81,12 @@ async def query_current_air_quality(lat: float, lon: float) -> AirQualityData:
             stale_data = await degradation_manager.get_stale_data(cache_key)
             if stale_data:
                 logger.info("Serving stale air quality data due to API timeout")
-                return AirQualityData(**stale_data)
+                return _degraded_air_quality(stale_data)
 
             if await degradation_manager.should_prioritize_core_functionality():
                 logger.info("Serving minimal response due to system degradation")
                 minimal_data = await degradation_manager.get_minimal_response("current")
-                return AirQualityData(**minimal_data)
+                return _degraded_air_quality(minimal_data)
 
             raise HTTPException(
                 status_code=503,
@@ -87,18 +98,18 @@ async def query_current_air_quality(lat: float, lon: float) -> AirQualityData:
             stale_data = await degradation_manager.get_stale_data(cache_key)
             if stale_data:
                 logger.info("Serving stale air quality data due to API error")
-                return AirQualityData(**stale_data)
+                return _degraded_air_quality(stale_data)
 
             if "rate limit" in str(exc).lower() or "429" in str(exc):
                 cached_response = await degradation_manager.get_cached_response_for_rate_limiting(cache_key)
                 if cached_response:
                     logger.info("Serving cached response due to rate limiting")
-                    return AirQualityData(**cached_response)
+                    return _degraded_air_quality(cached_response)
 
             if await degradation_manager.should_prioritize_core_functionality():
                 logger.info("Serving minimal response due to system degradation")
                 minimal_data = await degradation_manager.get_minimal_response("current")
-                return AirQualityData(**minimal_data)
+                return _degraded_air_quality(minimal_data)
 
             if isinstance(exc, ValueError):
                 raise HTTPException(status_code=400, detail=f"Ошибка валидации данных: {exc}")
@@ -120,10 +131,10 @@ async def query_current_air_quality(lat: float, lon: float) -> AirQualityData:
         stale_data = await degradation_manager.get_stale_data(cache_key)
         if stale_data:
             logger.info("Serving stale data as final fallback")
-            return AirQualityData(**stale_data)
+            return _degraded_air_quality(stale_data)
 
         minimal_data = await degradation_manager.get_minimal_response("current")
-        return AirQualityData(**minimal_data)
+        return _degraded_air_quality(minimal_data)
 
 
 async def query_forecast_air_quality(lat: float, lon: float, hours: int = 24) -> list[AirQualityData]:
@@ -152,11 +163,11 @@ async def query_forecast_air_quality(lat: float, lon: float, hours: int = 24) ->
             stale_data = await degradation_manager.get_stale_data(cache_key)
             if stale_data:
                 logger.info("Serving stale forecast data due to API timeout")
-                return [AirQualityData(**item) for item in stale_data]
+                return [_degraded_air_quality(item) for item in stale_data]
 
             if await degradation_manager.should_prioritize_core_functionality():
                 logger.info("Serving minimal forecast response due to system degradation")
-                return await degradation_manager.get_minimal_response("forecast")
+                return []
 
             raise HTTPException(
                 status_code=503,
@@ -167,17 +178,17 @@ async def query_forecast_air_quality(lat: float, lon: float, hours: int = 24) ->
             stale_data = await degradation_manager.get_stale_data(cache_key)
             if stale_data:
                 logger.info("Serving stale forecast data due to API error")
-                return [AirQualityData(**item) for item in stale_data]
+                return [_degraded_air_quality(item) for item in stale_data]
 
             if "rate limit" in str(exc).lower() or "429" in str(exc):
                 cached_response = await degradation_manager.get_cached_response_for_rate_limiting(cache_key)
                 if cached_response:
                     logger.info("Serving cached forecast response due to rate limiting")
-                    return [AirQualityData(**item) for item in cached_response]
+                    return [_degraded_air_quality(item) for item in cached_response]
 
             if await degradation_manager.should_prioritize_core_functionality():
                 logger.info("Serving minimal forecast response due to system degradation")
-                return await degradation_manager.get_minimal_response("forecast")
+                return []
 
             if isinstance(exc, ValueError):
                 raise HTTPException(status_code=400, detail=f"Ошибка валидации данных: {exc}")
@@ -196,8 +207,8 @@ async def query_forecast_air_quality(lat: float, lon: float, hours: int = 24) ->
         stale_data = await degradation_manager.get_stale_data(cache_key)
         if stale_data:
             logger.info("Serving stale forecast data as final fallback")
-            return [AirQualityData(**item) for item in stale_data]
-        return await degradation_manager.get_minimal_response("forecast")
+            return [_degraded_air_quality(item) for item in stale_data]
+        return []
 
 
 def _resolve_history_delta(range_value: HistoryRange) -> timedelta:

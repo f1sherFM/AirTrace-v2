@@ -10,12 +10,13 @@ import os
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Set, Tuple
 
-from application.services.history_storage import apply_anomaly_metadata
+from application.services.history_storage import apply_anomaly_metadata, observation_history_freshness
 from application.services.quality import QualityScorer
 from schemas import (
     AirQualityData,
     DataSource,
     HistoricalSnapshotRecord,
+    HistoryFreshness,
     HistorySortOrder,
     PollutantData,
     ResponseMetadata,
@@ -190,13 +191,45 @@ class HistoryIngestionPipeline:
         for attempt in range(1, self.max_retries + 2):
             try:
                 current_data = await self.fetch_current_data(lat, lon)
+                observed_freshness = observation_history_freshness(current_data)
+                if observed_freshness is None:
+                    # An unqualified observation is not a storage error and
+                    # retrying the same cached payload cannot prove its hour.
+                    # Report a failed ingestion without writing a fictitious row.
+                    logger.warning("Historical ingestion skipped: provider observation time is unverified")
+                    return False
+
                 snapshot_hour_utc = self._truncate_to_hour(current_data.timestamp)
                 dedupe_key = self._build_dedupe_key(city_code, lat, lon, snapshot_hour_utc, current_data)
+                source_metadata = current_data.metadata
+                actual_source = DataSource(source_metadata.data_source)
+                effective_source = actual_source if data_source == DataSource.LIVE else data_source
+                fallback_used = (
+                    source_metadata.fallback_used
+                    or actual_source == DataSource.FALLBACK
+                    or effective_source == DataSource.FALLBACK
+                )
+                if fallback_used:
+                    effective_source = DataSource.FALLBACK
                 quality = self._quality_scorer.score_snapshot(
                     record_time=current_data.timestamp,
-                    data_source=data_source,
-                    source_available=(data_source != DataSource.FALLBACK),
-                    fallback_used=(data_source == DataSource.FALLBACK),
+                    data_source=effective_source,
+                    source_available=not fallback_used,
+                    fallback_used=fallback_used,
+                )
+                freshness_order = {
+                    HistoryFreshness.FRESH: 0,
+                    HistoryFreshness.STALE: 1,
+                    HistoryFreshness.EXPIRED: 2,
+                }
+                # Re-scoring a known timestamp may downgrade it as it ages,
+                # but must not upgrade the provider's more conservative status.
+                freshness = max(observed_freshness, quality.freshness, key=freshness_order.__getitem__)
+                confidence = min(source_metadata.confidence, quality.confidence)
+                confidence_explanation = (
+                    source_metadata.confidence_explanation
+                    if source_metadata.confidence <= quality.confidence
+                    else quality.confidence_explanation
                 )
 
                 snapshot = HistoricalSnapshotRecord(
@@ -206,16 +239,16 @@ class HistoryIngestionPipeline:
                     longitude=lon,
                     aqi=current_data.aqi.value,
                     pollutants=PollutantData(**current_data.pollutants.model_dump()),
-                    data_source=data_source,
-                    freshness=quality.freshness,
-                    confidence=quality.confidence,
+                    data_source=effective_source,
+                    freshness=freshness,
+                    confidence=confidence,
                     metadata=ResponseMetadata(
-                        data_source=data_source.value,
-                        freshness=quality.freshness.value,
-                        confidence=quality.confidence,
-                        confidence_explanation=quality.confidence_explanation,
+                        data_source=effective_source.value,
+                        freshness=freshness.value,
+                        confidence=confidence,
+                        confidence_explanation=confidence_explanation,
                         fallback_used=quality.fallback_used,
-                        cache_age_seconds=quality.cache_age_seconds,
+                        cache_age_seconds=max(source_metadata.cache_age_seconds or 0, quality.cache_age_seconds),
                     ),
                 )
 

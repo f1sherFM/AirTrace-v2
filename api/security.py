@@ -3,26 +3,13 @@
 from __future__ import annotations
 
 import logging
-import os
 import secrets
 from typing import Optional
 
 from fastapi import Header, HTTPException
+from core.env import configured_alert_api_keys as _get_alert_delivery_api_keys
 
 logger = logging.getLogger(__name__)
-
-
-def _get_alert_delivery_api_keys() -> list[str]:
-    keys: list[str] = []
-    legacy_key = os.getenv("ALERTS_API_KEY", "").strip()
-    if legacy_key:
-        keys.append(legacy_key)
-
-    for raw in os.getenv("ALERTS_API_KEYS", "").split(","):
-        candidate = raw.strip()
-        if candidate and candidate not in keys:
-            keys.append(candidate)
-    return keys
 
 
 def _extract_bearer_token(authorization: Optional[str]) -> Optional[str]:

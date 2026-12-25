@@ -29,3 +29,13 @@ def load_repo_env(*, root_dir: str | Path, override: bool = False) -> Path | Non
             os.environ[key] = value
 
     return env_path
+
+
+def configured_alert_api_keys() -> list[str]:
+    """Resolve all accepted alert-delivery credentials, including rotation keys."""
+    keys: list[str] = []
+    for raw in [os.getenv("ALERTS_API_KEY", ""), *os.getenv("ALERTS_API_KEYS", "").split(",")]:
+        candidate = raw.strip()
+        if candidate and candidate not in keys:
+            keys.append(candidate)
+    return keys

@@ -12,8 +12,10 @@ import uvicorn
 from core.env import load_repo_env
 
 load_repo_env(root_dir=Path(__file__).resolve().parent)
+from core.access_logging import configure_access_log_privacy
 from core.sentry import init_sentry
 
+configure_access_log_privacy()
 init_sentry(app_role="api")
 
 from application.services.alert_rule_engine import AlertRuleEngine

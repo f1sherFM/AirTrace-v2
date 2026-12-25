@@ -82,3 +82,42 @@ def test_web_app_uses_environment_api_base_url():
     assert "window.AIRTRACE_API_BASE_URL" in app_js_content
     assert "http://127.0.0.1:8000" not in app_js_content
     assert '_resolve_api_base_url()' in server_content
+
+
+def test_provider_credentials_are_optional_api_only_and_not_baked_into_image():
+    import yaml
+
+    services = yaml.safe_load(Path("docker-compose.prod.yml").read_text(encoding="utf-8"))["services"]
+    api_env = services["api"]["environment"]
+    web_env = services["web"]["environment"]
+    assert api_env["GROQ_API_KEY"] == "${GROQ_API_KEY:-}"
+    for key in ("GROQ_API_KEY", "AI_BASE_URL", "AI_MODEL", "AI_DAILY_RATE_LIMIT", "AI_CACHE_TTL_SECONDS", "AI_MAX_TOKENS"):
+        assert key in api_env and key not in web_env
+    for name in (".env.example", ".env.production.example"):
+        assert "GROQ_API_KEY=" in Path(name).read_text(encoding="utf-8").splitlines()
+    patterns = Path(".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert ".env" in patterns
+    assert ".env.*" in patterns
+
+
+def test_production_ai_proxy_gate_and_private_credentials_wiring():
+    import yaml
+
+    services = yaml.safe_load(Path("docker-compose.prod.yml").read_text(encoding="utf-8"))["services"]
+    for name in ("api", "web"):
+        service = services[name]
+        assert service["environment"]["AIRTRACE_AI_PROXY_SECRET"] == "${AIRTRACE_AI_PROXY_SECRET:-}"
+        assert "--no-proxy-headers" in service["command"]
+        assert "${AIRTRACE_AI_PROXY_SECRET" not in service["command"]
+    api_env = services["api"]["environment"]
+    assert api_env["AI_REQUIRE_PROXY_SECRET"] == "${AI_REQUIRE_PROXY_SECRET:-true}"
+    assert "AI_REQUIRE_PROXY_SECRET" not in services["web"]["environment"]
+    for name, service in services.items():
+        if name != "api":
+            assert "GROQ_API_KEY" not in service.get("environment", {})
+        if name not in ("api", "web"):
+            assert "AIRTRACE_AI_PROXY_SECRET" not in service.get("environment", {})
+            assert "${AIRTRACE_AI_PROXY_SECRET" not in str(service)
+    env_lines = Path(".env.production.example").read_text(encoding="utf-8").splitlines()
+    assert "AI_REQUIRE_PROXY_SECRET=true" in env_lines
+    assert "AIRTRACE_AI_PROXY_SECRET=" in env_lines

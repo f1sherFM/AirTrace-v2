@@ -1,58 +1,347 @@
 {% extends "base.html" %}
 
-{% block title %}AirTrace RU{% endblock %}
+{% block title %}AirTrace RU v3.1 — Мониторинг качества воздуха городов России и интерактивная карта{% endblock %}
+
+{% block extra_head %}
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin=""/>
+<style>
+/* Leaflet dark theme integration for AirTrace */
+.leaflet-container {
+    background-color: #0b1220 !important;
+    font-family: 'IBM Plex Sans', sans-serif !important;
+}
+/* Pure CSS dark theme filter for OpenStreetMap tiles (no API keys, zero watermarks) */
+.leaflet-tile-pane {
+    filter: invert(100%) hue-rotate(180deg) brightness(80%) contrast(115%) grayscale(30%);
+}
+.leaflet-popup-content-wrapper {
+    background: rgba(15, 23, 42, 0.95) !important;
+    backdrop-filter: blur(16px);
+    border: 1px solid rgba(255, 255, 255, 0.2) !important;
+    border-radius: 1.25rem !important;
+    color: #ffffff !important;
+    box-shadow: 0 25px 30px -5px rgba(0, 0, 0, 0.6), 0 10px 15px -6px rgba(0, 0, 0, 0.6) !important;
+    padding: 0 !important;
+    overflow: hidden;
+}
+.leaflet-popup-content {
+    margin: 0 !important;
+    line-height: 1.4 !important;
+}
+.leaflet-popup-tip {
+    background: rgba(15, 23, 42, 0.95) !important;
+    border: 1px solid rgba(255, 255, 255, 0.2) !important;
+}
+.leaflet-container a.leaflet-popup-close-button {
+    color: rgba(255, 255, 255, 0.6) !important;
+    padding: 8px 12px !important;
+}
+.leaflet-container a.leaflet-popup-close-button:hover {
+    color: #ffffff !important;
+}
+.map-marker-pin {
+    transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+.map-marker-pin:hover {
+    transform: scale(1.3) !important;
+    z-index: 1000 !important;
+}
+@keyframes ringPulse {
+    0% { transform: scale(0.9); opacity: 0.8; }
+    50% { transform: scale(1.6); opacity: 0; }
+    100% { transform: scale(0.9); opacity: 0; }
+}
+.pulse-ring {
+    position: absolute;
+    inset: -4px;
+    border-radius: 9999px;
+    animation: ringPulse 2.8s infinite;
+    pointer-events: none;
+}
+</style>
+{% endblock %}
 
 {% block content %}
+<!-- Hero Section -->
 <section class="grid grid-cols-1 xl:grid-cols-4 gap-6">
-    <div class="xl:col-span-3 glass rounded-3xl p-8">
-        <div class="flex flex-col lg:flex-row gap-6 lg:items-end lg:justify-between">
+    <div class="xl:col-span-3 glass rounded-3xl p-6 md:p-10 relative overflow-hidden">
+        <div class="flex flex-col lg:flex-row gap-8 lg:items-end lg:justify-between">
             <div class="max-w-3xl">
-                <p class="text-xs uppercase tracking-[0.3em] opacity-70 mb-3">AirTrace v2</p>
-                <h2 class="text-4xl md:text-5xl font-bold leading-tight mb-4">История, тренды и объяснимость в одном SSR-потоке.</h2>
-                <p class="text-lg opacity-85 mb-6">
-                    AirTrace теперь рендерит страницы напрямую из application layer: без внутреннего web-to-api hop,
-                    с единым ядром для API и SSR и безопасной миграцией маршрут за маршрутом.
+                <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-teal-500/20 text-teal-300 border border-teal-400/30 text-xs font-semibold uppercase tracking-wider mb-4">
+                    <i data-lucide="sparkles" class="w-3.5 h-3.5"></i>
+                    <span>Крупное обновление AirTrace v3</span>
+                </div>
+                <h2 class="text-3xl md:text-5xl font-black leading-tight tracking-tight mb-4">
+                    Чистый воздух под контролем: прогнозы, здоровье и режим НМУ.
+                </h2>
+                <p class="text-base md:text-lg opacity-85 leading-relaxed mb-6">
+                    AirTrace v3 объединяет 75+ городов России, мгновенный умный поиск, визуальные интерактивные графики, 
+                    расчёт рисков неблагоприятных метеоусловий (НМУ) и персонализированные советы по тренировкам, проветриванию и защите дыхания.
                 </p>
                 <div class="flex flex-wrap gap-3">
-                    <a href="/city/moscow" class="btn-glass rounded-xl px-5 py-3">Открыть Москву</a>
-                    <a href="/compare?cities=moscow,spb" class="btn-glass rounded-xl px-5 py-3">Сравнить города</a>
-                    <a href="/alerts/settings" class="btn-glass rounded-xl px-5 py-3">Управлять уведомлениями</a>
+                    <a href="/city/moscow" class="btn-glass rounded-xl px-5 py-3 text-sm font-semibold flex items-center gap-2">
+                        <i data-lucide="map-pin" class="w-4 h-4 text-teal-300"></i>
+                        <span>Москва</span>
+                    </a>
+                    <a href="/city/spb" class="btn-glass rounded-xl px-5 py-3 text-sm font-semibold flex items-center gap-2">
+                        <i data-lucide="map-pin" class="w-4 h-4 text-teal-300"></i>
+                        <span>Санкт-Петербург</span>
+                    </a>
+                    <a href="/city/kazan" class="btn-glass rounded-xl px-5 py-3 text-sm font-semibold flex items-center gap-2">
+                        <i data-lucide="map-pin" class="w-4 h-4 text-teal-300"></i>
+                        <span>Казань</span>
+                    </a>
+                    <a href="/compare?cities=moscow,spb,krasnoyarsk" class="btn-glass rounded-xl px-5 py-3 text-sm font-semibold flex items-center gap-2">
+                        <i data-lucide="columns-2" class="w-4 h-4 text-amber-300"></i>
+                        <span>Сравнить города</span>
+                    </a>
                 </div>
             </div>
-            <div class="panel rounded-3xl p-5 min-w-[250px]">
-                <div class="text-xs uppercase tracking-wide opacity-70 mb-2">Состояние backend</div>
-                <div class="text-2xl font-semibold mb-2">{{ translate_api_status(api_status) }}</div>
-                <div class="text-sm opacity-75">Городов в конфиге: {{ cities|length }}</div>
+
+            <div class="panel rounded-3xl p-5 min-w-[260px] space-y-3">
+                <div class="text-xs uppercase tracking-wide opacity-70">Сводка системы v3</div>
+                <div class="text-3xl font-bold text-teal-200">{{ translate_api_status(api_status) }}</div>
+                <div class="text-sm opacity-80 flex items-center justify-between">
+                    <span>Городов в базе:</span>
+                    <span class="font-bold">{{ cities|length }}</span>
+                </div>
+                <div class="text-sm opacity-80 flex items-center justify-between">
+                    <span>Режим работы:</span>
+                    <span class="font-bold text-emerald-300">High Availability</span>
+                </div>
             </div>
         </div>
     </div>
 
-    <div class="panel rounded-3xl p-6">
-        <h3 class="text-lg font-semibold mb-4">Что добавлено в AirTrace v2</h3>
-        <ul class="space-y-3 text-sm opacity-85">
-            <li>История качества воздуха за 24 часа, 7 дней и 30 дней</li>
-            <li>Тренды и короткие сводки, чтобы быстрее видеть изменения</li>
-            <li>Пояснения, откуда взялись данные и насколько они свежие</li>
-            <li>Постоянные уведомления с доставкой в Telegram</li>
-        </ul>
+    <!-- Highlights Card -->
+    <div class="panel rounded-3xl p-6 flex flex-col justify-between">
+        <div>
+            <h3 class="text-lg font-bold mb-3 flex items-center gap-2">
+                <i data-lucide="zap" class="w-5 h-5 text-amber-300"></i>
+                <span>Что нового в v3</span>
+            </h3>
+            <ul class="space-y-3 text-xs md:text-sm opacity-85">
+                <li class="flex items-start gap-2">
+                    <span class="text-teal-300 font-bold">✓</span>
+                    <span><strong>75+ городов РФ</strong> с умным поиском и транслитом</span>
+                </li>
+                <li class="flex items-start gap-2">
+                    <span class="text-teal-300 font-bold">✓</span>
+                    <span><strong>Интерактивные графики</strong> почасового прогноза и трендов</span>
+                </li>
+                <li class="flex items-start gap-2">
+                    <span class="text-teal-300 font-bold">✓</span>
+                    <span><strong>Рекомендации для жизни</strong>: спорт, окна, маски, очистители</span>
+                </li>
+                <li class="flex items-start gap-2">
+                    <span class="text-teal-300 font-bold">✓</span>
+                    <span><strong>Избранные города</strong> с быстрым доступом</span>
+                </li>
+            </ul>
+        </div>
+        <div class="pt-4 border-t border-white/10 mt-4">
+            <a href="/alerts/settings" class="text-xs text-teal-300 hover:underline flex items-center gap-1">
+                <i data-lucide="bell" class="w-3.5 h-3.5"></i>
+                <span>Настроить Telegram-оповещения →</span>
+            </a>
+        </div>
     </div>
 </section>
 
-<section class="mt-8 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-    {% for key, city in cities.items() %}
-    <a href="/city/{{ key }}" class="glass rounded-3xl p-5 hover:bg-white/20 transition-colors">
-        <div class="flex items-center justify-between gap-4">
-            <div>
-                <div class="text-xl font-semibold">{{ city.name }}</div>
-                <div class="text-xs opacity-70 mt-1">{{ "%.2f"|format(city.lat) }}, {{ "%.2f"|format(city.lon) }}</div>
-            </div>
-            <i data-lucide="arrow-up-right" class="w-5 h-5 opacity-75"></i>
+<!-- National Overview & Ranking (AirTrace v3 Feature) -->
+{% if ranking %}
+<section class="mt-8 glass rounded-3xl p-6 md:p-8">
+    <div class="flex flex-col md:flex-row md:items-center md:justify-between gap-4 mb-6">
+        <div>
+            <h3 class="text-2xl font-bold flex items-center gap-2">
+                <i data-lucide="award" class="w-6 h-6 text-amber-300"></i>
+                <span>Национальный рейтинг качества воздуха в РФ</span>
+            </h3>
+            <p class="text-sm opacity-75 mt-1">{{ ranking.summary }} {% if ranking.cities_count > 0 %}Средний AQI: <strong>{{ ranking.average_aqi }}</strong>{% endif %}</p>
         </div>
-    </a>
-    {% endfor %}
-    <a href="/custom" class="glass rounded-3xl p-5 hover:bg-white/20 transition-colors border border-dashed border-white/25">
-        <div class="text-xl font-semibold">Произвольные координаты</div>
-        <div class="text-sm opacity-75 mt-2">Откройте любую точку напрямую по широте и долготе.</div>
-    </a>
+        <span class="text-xs opacity-60">Обновлено: {{ ranking.timestamp[:16].replace("T", " ") }} UTC</span>
+    </div>
+
+    {% if ranking.cities_count > 0 %}
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <!-- Top Cleanest Cities -->
+        <div class="panel rounded-2xl p-5">
+            <div class="text-xs uppercase tracking-wider font-semibold text-emerald-300 mb-3 flex items-center gap-1.5">
+                <i data-lucide="check-circle" class="w-4 h-4"></i>
+                <span>Города с наименьшим подтверждённым AQI</span>
+            </div>
+            <div class="space-y-2.5">
+                {% for item in ranking.cleanest_cities %}
+                <a href="/city/{{ item.key }}" class="flex items-center justify-between p-3 rounded-xl bg-white/5 hover:bg-white/15 transition-colors">
+                    <div>
+                        <div class="font-bold text-sm text-white">{{ item.name }}</div>
+                        <div class="text-xs opacity-65">{{ item.region or "Россия" }}</div>
+                    </div>
+                    <div class="flex items-center gap-3">
+                        {% set ranking_color = item.aqi_color | upper if item.aqi_color | upper in ["#00E400", "#FFFF00", "#FF7E00", "#FF0000", "#8F3F97", "#7E0023"] else "#FFFFFF" %}
+                        <span class="text-xs px-2 py-0.5 rounded-full text-white/70 bg-white/10">{{ item.aqi_category }}</span>
+                        <span class="text-xl font-bold" style="color: {{ ranking_color }}">{{ item.aqi }}</span>
+                    </div>
+                </a>
+                {% endfor %}
+            </div>
+        </div>
+
+        <!-- Attention Needed Cities -->
+        <div class="panel rounded-2xl p-5">
+            <div class="text-xs uppercase tracking-wider font-semibold text-amber-300 mb-3 flex items-center gap-1.5">
+                <i data-lucide="alert-triangle" class="w-4 h-4"></i>
+                <span>Зоны внимания и контроль примесей</span>
+            </div>
+            <div class="space-y-2.5">
+                {% for item in ranking.attention_cities %}
+                <a href="/city/{{ item.key }}" class="flex items-center justify-between p-3 rounded-xl bg-white/5 hover:bg-white/15 transition-colors">
+                    <div>
+                        <div class="font-bold text-sm text-white">{{ item.name }}</div>
+                        <div class="text-xs opacity-65">{{ item.region or "Россия" }}</div>
+                    </div>
+                    <div class="flex items-center gap-3">
+                        {% if item.nmu_level != 'none' %}
+                        <span class="text-xs px-2 py-0.5 rounded-full text-amber-200 bg-amber-500/20 border border-amber-400/30">НМУ {{ item.nmu_level }}</span>
+                        {% else %}
+                        <span class="text-xs px-2 py-0.5 rounded-full text-white/70 bg-white/10">{{ item.aqi_category }}</span>
+                        {% endif %}
+                        {% set ranking_color = item.aqi_color | upper if item.aqi_color | upper in ["#00E400", "#FFFF00", "#FF7E00", "#FF0000", "#8F3F97", "#7E0023"] else "#FFFFFF" %}
+                        <span class="text-xl font-bold" style="color: {{ ranking_color }}">{{ item.aqi }}</span>
+                    </div>
+                </a>
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+    {% else %}
+    <div class="panel rounded-2xl p-6 text-center">
+        <i data-lucide="activity" class="w-8 h-8 text-teal-300 mx-auto mb-2 opacity-80"></i>
+        <div class="font-semibold text-base mb-1">Национальный рейтинг формируется</div>
+        <p class="text-sm opacity-70 max-w-lg mx-auto">Откройте интересующие города в каталоге ниже, чтобы выполнить актуальные онлайн-замеры качества воздуха.</p>
+    </div>
+    {% endif %}
 </section>
+{% endif %}
+
+<!-- Major Cities Catalog & Interactive Map (AirTrace v3.1 Feature) -->
+<section class="mt-8">
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5">
+        <div>
+            <h3 class="text-xl md:text-2xl font-bold flex items-center gap-2">
+                <span>Города под наблюдением</span>
+                <span class="text-xs px-2.5 py-0.5 rounded-full bg-teal-500/20 text-teal-300 border border-teal-400/30 font-medium">{{ cities|length }} городов РФ</span>
+            </h3>
+            <p class="text-xs md:text-sm opacity-70 mt-1">Переключайтесь между каталогом карточек и интерактивной картой качества воздуха</p>
+        </div>
+
+        <!-- View Mode Switcher -->
+        <div class="inline-flex p-1 rounded-2xl bg-white/10 border border-white/15 backdrop-blur-md self-start sm:self-auto shadow-inner" role="tablist" aria-label="Режим отображения каталога">
+            <button type="button" id="catalog-view-grid-btn" 
+                    class="px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all bg-white/20 text-white shadow-sm"
+                    role="tab" aria-selected="true" aria-controls="catalog-grid-wrapper">
+                <i data-lucide="layout-grid" class="w-4 h-4 text-teal-300"></i>
+                <span>Карточки</span>
+            </button>
+            <button type="button" id="catalog-view-map-btn" 
+                    class="px-4 py-2 rounded-xl text-xs font-semibold flex items-center gap-2 transition-all text-white/70 hover:text-white hover:bg-white/10"
+                    role="tab" aria-selected="false" aria-controls="catalog-map-wrapper">
+                <i data-lucide="map" class="w-4 h-4 text-sky-300"></i>
+                <span>Интерактивная карта</span>
+                <span class="text-[10px] bg-gradient-to-r from-teal-400 to-sky-400 text-slate-900 font-extrabold px-1.5 py-0.2 rounded-full uppercase tracking-tight ml-0.5">v3.1</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- Map Container (Hidden by default, toggled via JS) -->
+    <div id="catalog-map-wrapper" class="hidden mb-8" role="tabpanel" aria-labelledby="catalog-view-map-btn">
+        <div class="glass rounded-3xl p-4 md:p-6 border border-white/15 shadow-2xl space-y-4">
+            <!-- Map Filter Chips Bar -->
+            <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="text-xs opacity-60 mr-1 flex items-center gap-1">
+                        <i data-lucide="filter" class="w-3.5 h-3.5"></i> Фильтр:
+                    </span>
+                    <button type="button" class="map-filter-chip active px-3 py-1 rounded-lg text-xs font-medium bg-teal-500/30 text-teal-200 border border-teal-400/40 transition-all hover:bg-teal-500/40" data-filter="all">Все ({{ cities|length }})</button>
+                    <button type="button" class="map-filter-chip px-3 py-1 rounded-lg text-xs font-medium bg-white/10 text-white/80 border border-white/10 transition-all hover:bg-white/20" data-filter="major">Крупные центры</button>
+                    <button type="button" class="map-filter-chip px-3 py-1 rounded-lg text-xs font-medium bg-white/10 text-white/80 border border-white/10 transition-all hover:bg-white/20" data-filter="favorites">Избранное ⭐</button>
+                    <button type="button" class="map-filter-chip px-3 py-1 rounded-lg text-xs font-medium bg-white/10 text-white/80 border border-white/10 transition-all hover:bg-white/20" data-filter="attention">AQI > 50 (замеры) ⚠️</button>
+                </div>
+                
+                <div class="flex items-center gap-2">
+                    <button type="button" id="map-reset-bounds-btn" class="btn-glass px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 text-white/80 hover:text-white" title="Сбросить масштаб на всю Россию">
+                        <i data-lucide="maximize" class="w-3.5 h-3.5 text-teal-300"></i>
+                        <span>Вся Россия</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Interactive Leaflet Map Canvas -->
+            <div id="airtrace-russia-map" class="w-full h-[540px] md:h-[620px] rounded-2xl overflow-hidden border border-white/10 shadow-inner bg-slate-950/80 relative z-0"></div>
+
+            <!-- Map Legend -->
+            <div class="flex flex-wrap items-center justify-between gap-4 pt-2 text-xs opacity-80">
+                <div class="flex items-center gap-3 flex-wrap">
+                    <span class="font-semibold text-white/90">Сохранённые замеры AQI:</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span> Хорошо (≤50)</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-amber-400"></span> Умеренно (51-100)</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-orange-500"></span> Чувств. группы (101-150)</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-rose-500"></span> Высокий AQI (>150)</span>
+                    <span class="inline-flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-full bg-slate-400"></span> Требует замера</span>
+                </div>
+                <div class="text-[11px] opacity-60 italic">
+                    Карта показывает сохранённые в браузере замеры не старше 30 минут на момент открытия. Откройте город для свежего прогноза.
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Grid Container -->
+    <div id="catalog-grid-wrapper" role="tabpanel" aria-labelledby="catalog-view-grid-btn">
+        <div class="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-4">
+            {% for key, city in cities.items() %}
+            <a href="/city/{{ key }}" class="glass rounded-2xl p-4 hover:bg-white/20 transition-all group flex items-center justify-between city-catalog-card" data-city-key="{{ key }}">
+                <div class="min-w-0 pr-2">
+                    <div class="text-base font-semibold group-hover:text-teal-200 transition-colors flex items-center gap-1.5 truncate">
+                        <span>{{ city.name }}</span>
+                        {% if city.is_major %}
+                        <span class="w-1.5 h-1.5 rounded-full bg-teal-300 flex-shrink-0" title="Крупный город"></span>
+                        {% endif %}
+                    </div>
+                    <div class="text-xs opacity-65 mt-0.5 truncate">{{ city.region or ("%.2f, %.2f"|format(city.lat, city.lon)) }}</div>
+                    
+                    <div class="city-status-slot mt-2">
+                        <span class="text-[11px] px-2 py-0.5 rounded-md bg-white/10 text-white/60 border border-white/10 flex items-center gap-1.5 w-fit">
+                            <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
+                            <span>Требует замера</span>
+                        </span>
+                    </div>
+                </div>
+                
+                <div class="city-aqi-badge-slot flex items-center gap-1.5 flex-shrink-0">
+                    <button type="button" class="card-fav-star p-1.5 rounded-lg hover:bg-white/10 transition-all z-10" data-city-key="{{ key }}" data-city-name="{{ city.name }}" title="Добавить в избранное">
+                        <i data-lucide="star" class="w-4 h-4 text-white/30 hover:text-amber-300"></i>
+                    </button>
+                    <i data-lucide="arrow-up-right" class="w-4 h-4 opacity-50 group-hover:opacity-100 group-hover:translate-x-0.5 group-hover:-translate-y-0.5 transition-all text-teal-300"></i>
+                </div>
+            </a>
+            {% endfor %}
+
+            <a href="/custom" class="glass rounded-2xl p-4 hover:bg-white/20 transition-all border border-dashed border-white/25 flex items-center justify-between">
+                <div>
+                    <div class="text-base font-semibold">Произвольная точка</div>
+                    <div class="text-xs opacity-65 mt-0.5">Ввод любых координат по широте и долготе</div>
+                </div>
+                <i data-lucide="map-pin" class="w-5 h-5 text-sky-400"></i>
+            </a>
+        </div>
+    </div>
+</section>
+
+{% block extra_scripts %}
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script id="cities-map-data" type="application/json">
+{{ cities_map_json|tojson }}
+</script>
+{% endblock %}
 {% endblock %}
